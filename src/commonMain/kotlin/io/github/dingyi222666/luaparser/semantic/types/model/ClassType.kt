@@ -18,9 +18,22 @@ data class ClassType(
      */
     val declarationId: Int? = null
 ) : Type {
+    private val cachedHashCode: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var result = name.hashCode()
+        result = 31 * result + fields.hashCode()
+        result = 31 * result + methods.hashCode()
+        result = 31 * result + (superClass?.hashCode() ?: 0)
+        result = 31 * result + (superType?.hashCode() ?: 0)
+        result = 31 * result + typeParameters.hashCode()
+        result = 31 * result + (alias?.hashCode() ?: 0)
+        result = 31 * result + (javaClassName?.hashCode() ?: 0)
+        result
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ClassType) return false
+        if (cachedHashCode != other.cachedHashCode) return false
         // declarationId excluded: per-document counters are informational, and counting
         // them would stop same-named materialized/synthetic twins from collapsing in
         // union dedup (adversarial audit wave N).
@@ -34,17 +47,7 @@ data class ClassType(
             javaClassName == other.javaClassName
     }
 
-    override fun hashCode(): Int {
-        var result = name.hashCode()
-        result = 31 * result + fields.hashCode()
-        result = 31 * result + methods.hashCode()
-        result = 31 * result + (superClass?.hashCode() ?: 0)
-        result = 31 * result + (superType?.hashCode() ?: 0)
-        result = 31 * result + typeParameters.hashCode()
-        result = 31 * result + (alias?.hashCode() ?: 0)
-        result = 31 * result + (javaClassName?.hashCode() ?: 0)
-        return result
-    }
+    override fun hashCode(): Int = cachedHashCode
 
     fun getAllFields(): Map<String, Type> = collectAll(mutableListOf()) { fields }
 

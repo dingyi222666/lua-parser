@@ -1,7 +1,8 @@
 package io.github.dingyi222666.luaparser.sample
 
-import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.widget.LinearLayout
@@ -111,6 +112,9 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
     /** Latest server-published diagnostics, for the "tap to jump" bar. */
     private var latestDiagnostics: List<Diagnostic> = emptyList()
 
+    /** Per-file cached diagnostics so switching files immediately shows the active file's state. */
+    private val diagnosticsByFile = linkedMapOf<String, List<Diagnostic>>()
+
     /**
      * Guard for programmatic [CodeEditor.setText] calls (open/format): the
      * resulting ContentChangeEvent must not flip the dirty indicator.
@@ -150,7 +154,12 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
 
         // Android 13+: the foreground-service notification is invisible without
         // the runtime notification permission (service keeps running either way).
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         }
 
@@ -177,6 +186,10 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
             }
         }
 
+        val restoredFile = savedInstanceState?.getString(STATE_CURRENT_FILE)
+            ?.takeIf { it.isNotBlank() && !it.contains("..") && !it.startsWith('/') }
+            ?: "main.lua"
+
         lifecycleScope.launch {
             val t0 = System.currentTimeMillis()
             fun mark(phase: String) {
@@ -191,26 +204,48 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
             // preserving any edits made during that copy.
             mark("editor text loading")
             val initialText = withContext(Dispatchers.IO) {
-                val existing = File(filesDir, "project/main.lua")
+                val existing = File(filesDir, "project/$restoredFile")
                 if (existing.isFile) existing.readText()
-                else assets.open("project/main.lua").bufferedReader().use { it.readText() }
+                else {
+                    runCatching {
+                        assets.open("project/$restoredFile").bufferedReader().use { it.readText() }
+                    }.getOrElse {
+                        assets.open("project/main.lua").bufferedReader().use { it.readText() }
+                    }
+                }
             }
             isApplyingProgrammaticText = true
             editor.setText(initialText)
             isApplyingProgrammaticText = false
-            currentFile = "main.lua"
+            currentFile = restoredFile
             toolbar.subtitle = currentFile
             editor.editable = true
             mark("editor text shown")
+            // Kick off the in-process LSP service immediately after the first
+            // frame so LocalServerSocket("lua-lsp") binds in parallel with
+            // workspace preparation; openFile awaits readiness before connecting.
+            withContext(Dispatchers.IO) {
+                LspServerService.ensureStarted(this@MainActivity)
+            }
             mark("copying workspace")
             prepareWorkspace()
             mark("workspace ready")
             connectToLanguageServer()
             mark("lsp connected")
-            openFile(sampleFile.toRelativeString(projectDir))
+            val initialRelative = if (File(projectDir, restoredFile).isFile) {
+                restoredFile
+            } else {
+                sampleFile.toRelativeString(projectDir)
+            }
+            openFile(initialRelative)
             mark("open complete")
             Log.i("PerfTiming", "TOTAL open at +${System.currentTimeMillis() - t0}ms")
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        currentFile?.let { outState.putString(STATE_CURRENT_FILE, it) }
     }
 
     // --------------------------------------------------------- workspace prep
@@ -232,7 +267,7 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
         // Refresh the required metadata on APK upgrades, publishing only a complete copy.
         androidDexCopy = File(filesDir, "android.dex")
         val metadataVersion = File(filesDir, "android.dex.version")
-        val apkVersion = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
+        val apkVersion = currentApkUpdateTime().toString()
         if (!androidDexCopy.isFile || !metadataVersion.isFile || metadataVersion.readText() != apkVersion) {
             val pending = File(filesDir, "android.dex.pending")
             try {
@@ -262,9 +297,12 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
         // its first workspace build. Sending this later through
         // didChangeConfiguration would rebuild the whole workspace a second time.
         LspServerService.configureWorkspaceMetadata(buildJvmSettings())
-        // 1. Server side: bind the LocalSocket and launch one LuaLanguageServer
-        //    per accepted connection.
-        startService(Intent(this@MainActivity, LspServerService::class.java))
+        // 1. Server side: ensure the LocalSocket service is running (usually
+        //    already started right after the first frame) and launches one
+        //    LuaLanguageServer per accepted connection.
+        if (!LspServerService.isActive) {
+            LspServerService.ensureStarted(this@MainActivity)
+        }
 
         // 2. Client side: sora LSP project rooted at the workspace.
         lspProject = LspProject(projectDir.absolutePath)
@@ -329,6 +367,7 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
             // Reattach even when the view is the same: switching away removes
             // its subscriptions, so returning must install fresh receivers.
             lspEditor.editor = editor
+            applyDiagnosticsToEditor(diagnosticsByFile[relativePath].orEmpty())
             toolbar.subtitle = relativePath
             // XML res-auto attrs (app:title* / app:iconTint) are avoided on
             // purpose: AAPT2 attr linking against the material/appcompat AARs
@@ -343,7 +382,24 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
             Log.i(TAG, "connecting editor $relativePath")
             // Existing bridges already own their open buffer; reuse their
             // connection instead of restarting the whole extension server.
-            if (!lspEditor.isConnected) withContext(Dispatchers.IO) { lspEditor.connectWithTimeout() }
+            if (!lspEditor.isConnected) {
+                withContext(Dispatchers.IO) {
+                    if (!LspServerService.isActive) {
+                        LspServerService.ensureStarted(this@MainActivity)
+                    }
+                    val waitStart = System.currentTimeMillis()
+                    val socketReady = LspServerService.awaitSocketReady()
+                    val waitMs = System.currentTimeMillis() - waitStart
+                    if (socketReady) {
+                        if (waitMs > 0) {
+                            Log.i(TAG, "waited ${waitMs}ms for LspServerService socket before connecting $relativePath")
+                        }
+                    } else {
+                        Log.w(TAG, "LspServerService socket not ready after ${waitMs}ms for $relativePath; falling back to connectWithTimeout")
+                    }
+                    lspEditor.connectWithTimeout()
+                }
+            }
             connected = true
             Log.i(TAG, "editor connected $relativePath")
         } catch (failure: Exception) {
@@ -608,26 +664,35 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
                 // one, including an empty report that clears all errors.
                 lspProject.diagnosticsContainer.setDiagnostics(bridge.uri, mutableListOf())
                 runOnUiThread {
-                    if (this@MainActivity::lspEditor.isInitialized && bridge === lspEditor && !isDestroyed) {
+                    if (isDestroyed) return@runOnUiThread
+                    val relativeKey = documentBridges.entries.firstOrNull { it.value === bridge }?.key
+                    if (relativeKey != null) {
+                        diagnosticsByFile[relativeKey] = diagnostics
+                    }
+                    if (this@MainActivity::lspEditor.isInitialized && bridge === lspEditor) {
                         // A delayed report may refer to the pre-edit buffer.
                         // Convert and assign on this same UI turn; Sora's
                         // default renderer posts again and can race setText.
-                        val content = editor.text
-                        val valid = diagnostics.filter { diagnostic ->
-                            val range = diagnostic.range ?: return@filter false
-                            listOf(range.start, range.end).all { position ->
-                                position.line in 0 until content.lineCount &&
-                                    position.character in 0..content.getColumnCount(position.line)
-                            }
-                        }
-                        val regions = DiagnosticsContainer()
-                        regions.addDiagnostics(valid.transformToEditorDiagnostics(editor))
-                        editor.diagnostics = regions
-                        showDiagnostics(valid)
+                        applyDiagnosticsToEditor(diagnostics)
                     }
                 }
             }
         })
+    }
+
+    private fun applyDiagnosticsToEditor(diagnostics: List<Diagnostic>) {
+        val content = editor.text
+        val valid = diagnostics.filter { diagnostic ->
+            val range = diagnostic.range ?: return@filter false
+            listOf(range.start, range.end).all { position ->
+                position.line in 0 until content.lineCount &&
+                    position.character in 0..content.getColumnCount(position.line)
+            }
+        }
+        val regions = DiagnosticsContainer()
+        regions.addDiagnostics(valid.transformToEditorDiagnostics(editor))
+        editor.diagnostics = regions
+        showDiagnostics(valid)
     }
 
     private fun showDiagnostics(diagnostics: List<Diagnostic>) {
@@ -657,7 +722,7 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
             ) ?: return
         val lineCount = editor.text.lineCount
         val line = target.range.start.line.coerceIn(0, (lineCount - 1).coerceAtLeast(0))
-        val column = target.range.start.character.coerceAtLeast(0)
+        val column = target.range.start.character.coerceIn(0, editor.text.getColumnCount(line))
         // CHECK-API(sora): none — CodeEditor.setSelection(line, column)
         // verified at tag 0.23.6 (CodeEditor.java).
         editor.setSelection(line, column)
@@ -676,6 +741,7 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
         editor.detachBridgeEvents()
         editor.release()
         val bridges = documentBridges.values.toList()
+        documentBridges.clear()
         if (this::lspProject.isInitialized) {
             CoroutineScope(Dispatchers.IO).launch {
                 // Dispose a stable list first: Sora closeAllEditors mutates its
@@ -686,6 +752,16 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
         }
     }
 
+    private fun currentApkUpdateTime(): Long {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
+        return info.lastUpdateTime
+    }
+
     private fun toast(text: String) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
     }
@@ -693,5 +769,6 @@ class MainActivity : AppCompatActivity(), FileBrowserFragment.Listener {
     private companion object {
         const val TAG = "MainActivity"
         const val ANDROID_DEX_ASSET = "android.dex"
+        const val STATE_CURRENT_FILE = "current_file"
     }
 }

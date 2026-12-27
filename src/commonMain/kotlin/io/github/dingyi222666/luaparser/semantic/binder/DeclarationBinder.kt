@@ -24,7 +24,11 @@ import io.github.dingyi222666.luaparser.parser.ast.node.MemberExpression
 import io.github.dingyi222666.luaparser.parser.ast.node.Range
 import io.github.dingyi222666.luaparser.parser.ast.node.RepeatStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.StatementNode
+import io.github.dingyi222666.luaparser.parser.ast.node.ConstantNode
+import io.github.dingyi222666.luaparser.parser.ast.node.ExpressionOperator
 import io.github.dingyi222666.luaparser.parser.ast.node.TableConstructorExpression
+import io.github.dingyi222666.luaparser.parser.ast.node.TableKey
+import io.github.dingyi222666.luaparser.parser.ast.node.UnaryExpression
 import io.github.dingyi222666.luaparser.parser.ast.node.SwitchStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.WhenStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.WhileStatement
@@ -40,10 +44,13 @@ import io.github.dingyi222666.luaparser.semantic.comments.GenericTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.JavaClassTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.MethodTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.OverloadTagSyntax
+import io.github.dingyi222666.luaparser.semantic.comments.UnknownTagSyntax
 import io.github.dingyi222666.luaparser.semantic.types.model.PrimitiveType
+import io.github.dingyi222666.luaparser.semantic.types.syntax.LiteralTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.TypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.NamedTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.TypeSyntaxParser
+import io.github.dingyi222666.luaparser.semantic.types.syntax.UnionTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.splitTopLevelTypeText
 
 internal class DeclarationBinder(
@@ -82,7 +89,11 @@ internal class DeclarationBinder(
 
         // A same-named class/table definition links its value and type namespaces. An
         // unrelated attached @class declares a type only; @type is required to type an alias.
-        val classValueType = if (node.init.size == 1 && node.variables.singleOrNull() is TableConstructorExpression) {
+        val tableInit = if (node.init.size == 1) node.variables.singleOrNull() as? TableConstructorExpression else null
+        if (tableInit != null && attachment != null) {
+            bindAttachedEnumDeclarations(attachment, tableInit)
+        }
+        val classValueType = if (tableInit != null) {
             attachment?.docComment?.tags?.filterIsInstance<ClassTagSyntax>()?.singleOrNull()
                 ?.takeIf { it.name.substringAfterLast('.') == node.init.single().name }
                 ?.let { NamedTypeSyntax(it.name) }
@@ -141,8 +152,17 @@ internal class DeclarationBinder(
         // fields installed with `owner.name = value`, not only `function owner.name()`.
         val attachment = comments.getAttachment(node)
         val documentation = attachment?.toDeclarationDocumentation()
-        val declaredTypeSyntax = node.init.singleOrNull()?.let { parseTypeSyntax(attachment?.inlineTypeText) }
+        if (attachment != null && node.init.size == 1) {
+            (node.variables.singleOrNull() as? TableConstructorExpression)?.let { tableInit ->
+                bindAttachedEnumDeclarations(attachment, tableInit)
+            }
+        }
+        val declaredTypeSyntaxes = positionalDeclaredTypeSyntaxes(
+            declaredNameCount = node.init.size,
+            inlineTypeText = attachment?.inlineTypeText
+        )
         node.init.forEachIndexed { index, target ->
+            val declaredTypeSyntax = declaredTypeSyntaxes.getOrNull(index)
             recordGlobalWrite(target, node)
             when (target) {
                 is Identifier -> bindBareGlobalAssignmentTarget(target, documentation, declaredTypeSyntax)
@@ -570,7 +590,7 @@ internal class DeclarationBinder(
             )
         }
 
-        fieldTags.forEach { fieldTag ->
+        fieldTags.filterNot { it.isIndexed }.forEach { fieldTag ->
             builder.addDeclarationWithSymbol(
                 fieldDeclaration(
                     id = builder.nextDeclarationId(), name = fieldTag.name,
@@ -700,6 +720,101 @@ internal class DeclarationBinder(
 
     private fun currentLexicalOwnerNode(): BaseASTNode {
         return requireNotNull(builder.currentScope.ownerNode) { "Current scope is missing an owner node." }
+    }
+
+    private fun bindAttachedEnumDeclarations(
+        attachment: CommentAttachment,
+        table: TableConstructorExpression
+    ) {
+        val docComment = attachment.docComment ?: return
+        docComment.tags.filterIsInstance<UnknownTagSyntax>()
+            .filter { it.tagName == "enum" || it.tagName.startsWith("enum(") }
+            .forEach { enumTag ->
+                val (isKeyMode, enumName) = parseEnumHeader(enumTag) ?: return@forEach
+                val enumTypeSyntax = synthesizeEnumTypeSyntax(table, isKeyMode)
+                builder.addDeclarationWithSymbol(
+                    aliasDeclaration(
+                        id = builder.nextDeclarationId(),
+                        name = enumName,
+                        range = commentRange(attachment),
+                        documentation = documentationForTags(attachment, listOf(enumTag)),
+                        declaredTypeSyntax = enumTypeSyntax
+                    ),
+                    scopeId = builder.rootScopeId
+                )
+            }
+    }
+
+    private fun parseEnumHeader(tag: UnknownTagSyntax): Pair<Boolean, String>? {
+        val tagName = tag.tagName
+        var keyMode = false
+        var content = tag.content.trim()
+        if (tagName.startsWith("enum(") && tagName.endsWith(")")) {
+            val attr = tagName.substring(5, tagName.length - 1).trim()
+            keyMode = attr == "key"
+        } else if (content.startsWith("(")) {
+            val closeIdx = content.indexOf(')')
+            if (closeIdx > 1) {
+                val attr = content.substring(1, closeIdx).trim()
+                keyMode = attr == "key"
+                content = content.substring(closeIdx + 1).trim()
+            }
+        }
+        val name = content.takeWhile { !it.isWhitespace() }
+        if (name.isEmpty() || !isValidQualifiedTypeName(name)) return null
+        return keyMode to name
+    }
+
+    private fun isValidQualifiedTypeName(name: String): Boolean {
+        val parts = name.split('.')
+        return parts.all { part ->
+            part.isNotEmpty() &&
+                (part[0].isLetter() || part[0] == '_') &&
+                part.all { it.isLetterOrDigit() || it == '_' }
+        }
+    }
+
+    private fun synthesizeEnumTypeSyntax(
+        table: TableConstructorExpression,
+        isKeyMode: Boolean
+    ): TypeSyntax {
+        val options = mutableListOf<TypeSyntax>()
+        table.fields.forEach { field ->
+            if (isKeyMode) {
+                val keyName = when (val key = field.key) {
+                    is Identifier -> key.name
+                    is ConstantNode -> if (key.constantType == ConstantNode.TYPE.STRING) key.stringOf() else null
+                    else -> null
+                }
+                if (keyName != null) {
+                    options += LiteralTypeSyntax("\"$keyName\"")
+                }
+            } else {
+                extractLiteralSyntax(field.value)?.let { options += it }
+            }
+        }
+        return when (options.size) {
+            0 -> NamedTypeSyntax("any")
+            1 -> options.single()
+            else -> UnionTypeSyntax(options)
+        }
+    }
+
+    private fun extractLiteralSyntax(expr: ExpressionNode): TypeSyntax? = when (expr) {
+        is ConstantNode -> when (expr.constantType) {
+            ConstantNode.TYPE.INTERGER, ConstantNode.TYPE.FLOAT -> LiteralTypeSyntax(expr.rawValue.toString())
+            ConstantNode.TYPE.STRING -> LiteralTypeSyntax("\"${expr.stringOf()}\"")
+            ConstantNode.TYPE.BOOLEAN -> LiteralTypeSyntax(expr.rawValue.toString())
+            ConstantNode.TYPE.NIL -> LiteralTypeSyntax("nil")
+            ConstantNode.TYPE.UNKNOWN -> null
+        }
+        is UnaryExpression -> if (expr.operator == ExpressionOperator.MINUS && expr.arg is ConstantNode) {
+            val num = expr.arg as ConstantNode
+            if (num.constantType == ConstantNode.TYPE.INTERGER || num.constantType == ConstantNode.TYPE.FLOAT) {
+                LiteralTypeSyntax("-${num.rawValue}")
+            } else null
+        } else null
+        else -> null
     }
 
     private fun parseTypeSyntax(text: String?): TypeSyntax? =

@@ -138,29 +138,24 @@ happens on each `didChangeConfiguration` that carries new metadata. Send the
 `didChangeConfiguration` right after `initialized` so the first completion
 requests already see your android.jar/dex surface.
 
-## 4. `jvm.androidJar` on device — explicit config wins, zero discovery
+## 4. `jvm.androidDex` (on device) & `jvm.androidJar` (on desktop) — explicit config wins
 
-On a phone there is no `ANDROID_HOME`, no SDK install, and no well-known SDK
-root. The discovery ladder in
-`src/jvmMain/.../interop/jvm/JvmWorkspaceConfiguration.kt` (env vars
-`ANDROID_HOME`/`ANDROID_SDK_ROOT`, then macOS/Linux/Windows well-known SDK
-roots) is therefore useless on device — but it is also **never consulted when
-you configure the jar explicitly**:
+On an Android device there is no `ANDROID_HOME`, no desktop SDK install, and ART
+cannot load Java `.class` bytecode directly from a platform `android.jar` without
+prior dex conversion. For on-device embedding, prefer **`jvm.androidDex`** — a
+platform `android.jar` converted to DEX format with `d8` (see
+`android/sample/build.gradle.kts`'s `generateAndroidFrameworkDex` task):
 
-- `reflectionClasspathEntries()` adds your `jvm.androidJar` value to the
-  reflective classpath directly and runs discovery only when the value is
-  unset/blank (`if (androidJar.isNullOrBlank())`).
-- `shouldSoftFallbackToHostAndroidJar()` (in `JvmClassModuleProvider`) returns
-  `false` when the configured path exists (`File(configuredJar).isFile`), so the
-  host-SDK soft fallback cannot fire either. A device path under
-  `/data/user/0/...` matches none of the well-known *host* fixture shapes, so a
-  missing explicit path degrades to "no framework classes" — it never silently
-  mounts a host jar.
+- `jvm.androidDex` is parsed directly by `DexLibraryMounter` (pure Kotlin DEX
+  reader, no desktop JDK or `URLClassLoader` required) and skips host SDK
+  discovery entirely.
+- `jvm.androidJar` remains supported for desktop/JVM hosts (or environments that
+  can reflect `android.jar` via `URLClassLoader`); when set to an existing file,
+  host SDK discovery is skipped as well.
 
-**Rule for Android hosts: always ship and configure android.jar explicitly.**
-Bundle a platform `android.jar` in your APK assets (or download it into
-`filesDir` on first run), copy it to an app-private file, and point
-`jvm.androidJar` at the absolute path.
+**Rule for Android hosts: bundle a D8-converted `android.dex` in APK assets (or
+download it into `filesDir` on first run), copy it to an app-private file, and
+pass its absolute path via `jvm.androidDex`.**
 
 ### Exact metadata JSON (workspace/didChangeConfiguration)
 
@@ -172,7 +167,7 @@ multi-line string:
 {
   "settings": {
     "jvm": {
-      "androidJar": "/data/user/0/com.example.app/files/lua/android.jar",
+      "androidDex": "/data/user/0/com.example.app/files/android.dex",
       "classpath": [
         "/data/user/0/com.example.app/files/lua/libs/classes.dex",
         "/data/user/0/com.example.app/files/lua/libs/mylib.apk"
@@ -188,7 +183,8 @@ multi-line string:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `jvm.androidJar` | string | Absolute path to a platform `android.jar`. Explicit config; discovery is skipped entirely when set. |
+| `jvm.androidDex` | string | Absolute path to a D8-converted Android framework `android.dex` (recommended on Android devices). Skips host SDK discovery when set. |
+| `jvm.androidJar` | string | Absolute path to a platform `android.jar` (desktop/JVM reflection). Discovery is skipped when set. |
 | `jvm.classpath` | string[] | Jars, class directories, and `.dex`/`.apk` libraries (see §5). |
 | `jvm.classes` | string[] | Fully-qualified classes to expose by simple name. |
 | `androlua.imports` | string[] | AndroLua-style import targets: `com.androlua.*` wildcards, class names, or dex/apk paths. |
@@ -196,7 +192,7 @@ multi-line string:
 | `lua.layout.properties` | string | Optional AndroLua layout-completion spec (`ClassName: prop|detail, ...`). |
 
 Flat form of the same payload is equally valid:
-`{"settings": {"jvm.androidJar": "...", "jvm.classpath": ["..."], "androlua.imports": ["com.androlua.*"]}}`.
+`{"settings": {"jvm.androidDex": "...", "jvm.classpath": ["..."], "androlua.imports": ["com.androlua.*"]}}`.
 
 ## 5. Dex libraries (`DexLibraryMounter`) with app-private paths
 

@@ -26,7 +26,12 @@ import kotlin.test.assertNotNull
 class LspLiveDiagnosticsLatencyProfileTest {
 
     private val repoRoot = File(System.getProperty("user.dir"))
-    private val androidDex = File(repoRoot, "android/sample/src/main/assets/android.dex")
+    private val androidDex: File = listOfNotNull(
+        System.getenv("LUA_ANDROID_DEX")?.let(::File),
+        File(repoRoot, "android/sample/build/generated/assets/androidFrameworkDex/android.dex"),
+        File(repoRoot, "android/sample/src/main/assets/android.dex")
+    ).firstOrNull(File::isFile)
+        ?: File(repoRoot, "android/sample/build/generated/assets/androidFrameworkDex/android.dex")
     private val projectDex = File(repoRoot, "android/sample/src/main/assets/project/libs/classes.dex")
     private val projectDir = File(repoRoot, "android/sample/src/main/assets/project")
 

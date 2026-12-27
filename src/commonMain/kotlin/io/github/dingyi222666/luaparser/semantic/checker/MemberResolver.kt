@@ -169,13 +169,23 @@ class MemberResolver(
         memberName: String,
         preferMethod: Boolean
     ): MemberResolution {
-        return pickMember(tableType.methods, tableType.fields, memberName, preferMethod)?.let { (kind, type) ->
-            MemberResolution(
+        pickMember(tableType.methods, tableType.fields, memberName, preferMethod)?.let { (kind, type) ->
+            return MemberResolution(
                 type = bindMethodReceiver(type, receiverType, kind, preferMethod),
                 accessKind = kind,
                 baseType = tableType
             )
-        } ?: MemberResolution(baseType = tableType, failureReason = MemberFailureReason.MISSING_MEMBER)
+        }
+        val indexSignature = tableType.indexSignature
+        if (indexSignature != null && indexSignature.keyType.isAssignableFrom(PrimitiveType.STRING)) {
+            val accessKind = if (indexSignature.valueType is CallableType) MemberAccessKind.METHOD else MemberAccessKind.FIELD
+            return MemberResolution(
+                type = bindMethodReceiver(indexSignature.valueType, receiverType, accessKind, preferMethod),
+                accessKind = accessKind,
+                baseType = tableType
+            )
+        }
+        return MemberResolution(baseType = tableType, failureReason = MemberFailureReason.MISSING_MEMBER)
     }
 
     private fun resolveClassMember(

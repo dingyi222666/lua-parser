@@ -1,5 +1,6 @@
 package io.github.dingyi222666.luaparser.semantic.workspace
 
+@ConsistentCopyVisibility
 data class VirtualPath private constructor(val value: String) {
     init {
         require(value.isNotEmpty()) { "VirtualPath cannot be empty." }

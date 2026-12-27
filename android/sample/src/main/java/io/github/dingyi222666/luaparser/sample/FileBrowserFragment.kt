@@ -51,8 +51,9 @@ class FileBrowserFragment : BottomSheetDialogFragment() {
         recycler.layoutManager = LinearLayoutManager(requireContext())
         recycler.adapter = adapter
 
+        val filesDir = requireContext().filesDir
         viewLifecycleOwner.lifecycleScope.launch {
-            val files = withContext(Dispatchers.IO) { listWorkspaceFiles() }
+            val files = withContext(Dispatchers.IO) { listWorkspaceFiles(filesDir) }
             adapter.submit(files)
             emptyView.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
         }
@@ -63,8 +64,8 @@ class FileBrowserFragment : BottomSheetDialogFragment() {
      * project-relative paths sorted for stable browsing (`layout/main.aly`,
      * `main.lua`, `mods/dingyi.lua`, ...).
      */
-    private fun listWorkspaceFiles(): List<String> {
-        val root = File(requireContext().filesDir, ProjectBootstrapper.PROJECT_ASSET_DIR)
+    private fun listWorkspaceFiles(filesDir: File): List<String> {
+        val root = File(filesDir, ProjectBootstrapper.PROJECT_ASSET_DIR)
         val extensions = setOf("lua", "aly")
         return root.walkTopDown()
             .filter { it.isFile && it.extension.lowercase() in extensions }

@@ -78,16 +78,22 @@ class LuaWorkspaceService(
         val query = params.query.orEmpty()
         // Dual-path (TASK-397): client workspace.symbol.resolveSupport → modern
         // WorkspaceSymbol (Either.right); else legacy SymbolInformation (Either.left).
-        return if (languageService.supportsModernWorkspaceSymbols()) {
-            val symbols = synchronized(stateLock) {
-                languageService.modernWorkspaceSymbols(query).toMutableList()
+        return try {
+            if (languageService.supportsModernWorkspaceSymbols()) {
+                val symbols = synchronized(stateLock) {
+                    languageService.modernWorkspaceSymbols(query).toMutableList()
+                }
+                CompletableFuture.completedFuture(Either.forRight(symbols))
+            } else {
+                val symbols = synchronized(stateLock) {
+                    languageService.workspaceSymbols(query).toMutableList()
+                }
+                CompletableFuture.completedFuture(Either.forLeft(symbols))
             }
-            CompletableFuture.completedFuture(Either.forRight(symbols))
-        } else {
-            val symbols = synchronized(stateLock) {
-                languageService.workspaceSymbols(query).toMutableList()
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            CompletableFuture<Either<MutableList<out SymbolInformation>, MutableList<out WorkspaceSymbol>>>().apply {
+                completeExceptionally(cancelled)
             }
-            CompletableFuture.completedFuture(Either.forLeft(symbols))
         }
     }
 
@@ -148,7 +154,8 @@ class LuaWorkspaceService(
     private fun Map<*, *>.hasWorkspaceConfiguration(): Boolean {
         return containsAny(WORKSPACE_CONFIGURATION_KEYS) ||
             sectionMap("jvm").containsAny(JVM_CONFIGURATION_KEYS) ||
-            sectionMap("androlua").containsAny(ANDROLUA_CONFIGURATION_KEYS)
+            sectionMap("androlua").containsAny(ANDROLUA_CONFIGURATION_KEYS) ||
+            sectionMap("lua").containsAny(LUA_CONFIGURATION_KEYS)
     }
 
     private fun Any?.settingsMap(): Map<*, *>? {
@@ -222,10 +229,12 @@ class LuaWorkspaceService(
             "androlua.imports",
             "jvm.classpath",
             "jvm.androidJar",
+            "jvm.androidDex",
             "jvm.importPrefixes",
             "lua.layout.properties"
         )
-        val JVM_CONFIGURATION_KEYS = setOf("classes", "classpath", "androidJar", "importPrefixes")
+        val JVM_CONFIGURATION_KEYS = setOf("classes", "classpath", "androidJar", "androidDex", "importPrefixes")
         val ANDROLUA_CONFIGURATION_KEYS = setOf("imports")
+        val LUA_CONFIGURATION_KEYS = setOf("layoutProperties")
     }
 }

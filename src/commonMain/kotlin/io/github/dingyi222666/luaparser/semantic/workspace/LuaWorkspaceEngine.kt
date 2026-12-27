@@ -16,6 +16,7 @@ import io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult
 import io.github.dingyi222666.luaparser.semantic.binder.DeclarationKind
 import io.github.dingyi222666.luaparser.semantic.binder.DeclarationOrigin
 import io.github.dingyi222666.luaparser.semantic.checker.ExpressionTypeEvaluator
+import io.github.dingyi222666.luaparser.semantic.checker.LuaLayoutPropertySuggestion
 import io.github.dingyi222666.luaparser.semantic.workspace.std.BuiltinOverlayLoader
 import io.github.dingyi222666.luaparser.semantic.workspace.std.BuiltinOverlaySnapshot
 
@@ -52,6 +53,7 @@ open class LuaWorkspaceEngine(
         // Everything memoized below was produced by the previous dialect.
         activeParser = null
         documentRevisions.clear()
+        reusableResolverState = null
     }
 
     protected open val includeAndroidFramework: Boolean = true
@@ -139,9 +141,30 @@ open class LuaWorkspaceEngine(
         reporter: ProgressReporter = ProgressReporter.NONE
     ): WorkspaceUpdateResult {
         useParserVersion(standardLibraryOverlayVersion)
-        analysisStage("parse") { prepareDocumentParses(delta.upserts) }
         val builtinOverlay = analysisStage("builtins") { builtinOverlay(standardLibraryOverlayVersion) }
         val nextMetadata = delta.metadata ?: previous.metadata
+
+        // Fast no-op guard BEFORE extraProviders(...): when nothing was upserted or removed
+        // and both metadata and builtinOverlay are content-identical to the previous snapshot,
+        // no derived state can change — skip building nextSources and running extraProviders.
+        if (delta.upserts.isEmpty() &&
+            delta.removals.isEmpty() &&
+            nextMetadata == previous.metadata &&
+            builtinOverlay == previous.builtinOverlay
+        ) {
+            reporter.report(AnalysisProgress(AnalysisProgress.Phase.COMPLETE, completedFiles = 0, totalFiles = 0))
+            return WorkspaceUpdateResult(
+                snapshot = previous,
+                changedFiles = emptySet(),
+                publicSurfaceChangedFiles = emptySet(),
+                activeProviderChangedModuleNames = emptySet(),
+                filesWithRequireResolutionChanged = emptySet(),
+                affectedDocuments = emptySet(),
+                affectedModuleNames = emptySet()
+            )
+        }
+
+        analysisStage("parse") { prepareDocumentParses(delta.upserts) }
 
         // Merge previous snapshot sources with the delta so extraProviders and dirty
         // re-analysis see the full workspace, not only the upserted paths.
@@ -164,29 +187,6 @@ open class LuaWorkspaceEngine(
                 standardLibraryOverlayVersion = standardLibraryOverlayVersion
             )
         ) }
-
-        // No-op guard: no source upserts/removals and metadata either absent (delta carries no
-        // metadata, so nextMetadata fell back to previous.metadata) or content-identical to the
-        // previous snapshot cannot change any derived state — extraProviders (built above from
-        // nextMetadata) matching the previous snapshot seals that. The identical-metadata case
-        // previously fell through to a full provider pass plus graph build for nothing.
-        if (delta.upserts.isEmpty() &&
-            delta.removals.isEmpty() &&
-            nextMetadata == previous.metadata &&
-            builtinOverlay == previous.builtinOverlay &&
-            extraProviders == previous.extraProviders
-        ) {
-            reporter.report(AnalysisProgress(AnalysisProgress.Phase.COMPLETE, completedFiles = 0, totalFiles = 0))
-            return WorkspaceUpdateResult(
-                snapshot = previous,
-                changedFiles = emptySet(),
-                publicSurfaceChangedFiles = emptySet(),
-                activeProviderChangedModuleNames = emptySet(),
-                filesWithRequireResolutionChanged = emptySet(),
-                affectedDocuments = emptySet(),
-                affectedModuleNames = emptySet()
-            )
-        }
 
         val parsingTargets = delta.upserts.keys.sortedBy { it.value }
         val nextFiles = previous.files.toMutableMap()
@@ -303,6 +303,123 @@ open class LuaWorkspaceEngine(
     internal open fun createWorkspaceResolver(snapshot: WorkspaceSnapshot): WorkspaceModuleResolver =
         WorkspaceModuleResolver(snapshot) { candidate -> cachedChunkFor(snapshot.files, candidate) }
 
+    private var cachedLayoutPropertiesMetadata: Map<String, String>? = null
+    private var cachedLayoutPropertyExtensions: Map<String, List<LuaLayoutPropertySuggestion>> = emptyMap()
+    private var resolverRevisionCounter: Long = 0L
+    private var cachedAnalysisResolverSnapshot: WorkspaceSnapshot? = null
+    private var cachedAnalysisResolver: WorkspaceModuleResolver? = null
+    private val cachedAnalysisResolverPaths = mutableSetOf<VirtualPath>()
+    private var activeReusableResolver: WorkspaceModuleResolver? = null
+
+    private data class FileResolverState(
+        val cacheKey: String?,
+        val binder: BinderPassResult?,
+        val factsSignature: String?,
+        val classLikeNames: Set<String>?
+    )
+
+    private class ReusableResolverState(
+        val graph: WorkspaceModuleGraph,
+        val extraProviders: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>,
+        val builtinOverlay: BuiltinOverlaySnapshot,
+        val fileStates: Map<VirtualPath, FileResolverState>,
+        val resolver: WorkspaceModuleResolver
+    )
+
+    private var reusableResolverState: ReusableResolverState? = null
+
+    protected fun layoutPropertyExtensionsFor(metadata: Map<String, String>): Map<String, List<LuaLayoutPropertySuggestion>> {
+        if (cachedLayoutPropertiesMetadata === metadata || cachedLayoutPropertiesMetadata == metadata) {
+            return cachedLayoutPropertyExtensions
+        }
+        val parsed = LuaLayoutPropertiesMetadata.parse(metadata)
+        cachedLayoutPropertiesMetadata = metadata
+        cachedLayoutPropertyExtensions = parsed
+        return parsed
+    }
+
+    internal fun activeReusableAnalysisResolver(): WorkspaceModuleResolver? = activeReusableResolver
+
+    private fun findReusableResolverForSingleEdit(
+        editedPath: VirtualPath,
+        baseSnapshot: WorkspaceSnapshot,
+        files: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>
+    ): WorkspaceModuleResolver? {
+        if (editedPath.value.endsWith(".aly")) return null
+        val graph = baseSnapshot.graph
+        if ((graph.stronglyConnectedComponentByFile[editedPath]?.size ?: 0) > 1) return null
+        if (graph.resolvedDependencies[editedPath].orEmpty().any { it.provider.path == editedPath }) return null
+        val state = reusableResolverState ?: return null
+        if (state.graph !== graph ||
+            state.extraProviders !== baseSnapshot.extraProviders ||
+            state.builtinOverlay !== baseSnapshot.builtinOverlay ||
+            state.fileStates.size != files.size
+        ) {
+            return null
+        }
+        val editedSnap = files[editedPath] ?: return null
+        val prevEditedState = state.fileStates[editedPath] ?: return null
+        if (prevEditedState.factsSignature != editedSnap.factsSignature ||
+            prevEditedState.classLikeNames != editedSnap.documentFacts?.classLikeNames
+        ) {
+            return null
+        }
+        for ((path, fileSnap) in files) {
+            if (path == editedPath) continue
+            val prevState = state.fileStates[path] ?: return null
+            if (prevState.cacheKey != fileSnap.cacheKey ||
+                prevState.binder !== fileSnap.semanticFile?.snapshot?.binder
+            ) {
+                return null
+            }
+        }
+        return state.resolver
+    }
+
+    private fun recordReusableResolverState(
+        baseSnapshot: WorkspaceSnapshot,
+        files: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>,
+        resolver: WorkspaceModuleResolver
+    ) {
+        val states = LinkedHashMap<VirtualPath, FileResolverState>(files.size)
+        files.forEach { (path, fileSnap) ->
+            states[path] = FileResolverState(
+                cacheKey = fileSnap.cacheKey,
+                binder = fileSnap.semanticFile?.snapshot?.binder,
+                factsSignature = fileSnap.factsSignature,
+                classLikeNames = fileSnap.documentFacts?.classLikeNames
+            )
+        }
+        reusableResolverState = ReusableResolverState(
+            graph = baseSnapshot.graph,
+            extraProviders = baseSnapshot.extraProviders,
+            builtinOverlay = baseSnapshot.builtinOverlay,
+            fileStates = states,
+            resolver = resolver
+        )
+    }
+
+    private fun analysisWorkspaceResolverFor(snapshot: WorkspaceSnapshot, path: VirtualPath): WorkspaceModuleResolver {
+        activeReusableResolver?.let { return it }
+        val cached = cachedAnalysisResolver
+        if (cached != null && cachedAnalysisResolverSnapshot === snapshot && path !in cachedAnalysisResolverPaths) {
+            cachedAnalysisResolverPaths += path
+            return cached
+        }
+        val fresh = createWorkspaceResolver(snapshot)
+        cachedAnalysisResolverSnapshot = snapshot
+        cachedAnalysisResolver = fresh
+        cachedAnalysisResolverPaths.clear()
+        cachedAnalysisResolverPaths += path
+        return fresh
+    }
+
+    internal open fun clearTransientAnalysisResolverCache() {
+        cachedAnalysisResolverSnapshot = null
+        cachedAnalysisResolver = null
+        cachedAnalysisResolverPaths.clear()
+    }
+
     internal open fun workspaceContext(
         input: LuaWorkspaceInput,
         path: VirtualPath,
@@ -310,9 +427,9 @@ open class LuaWorkspaceEngine(
     ): SemanticWorkspaceContext {
         return SemanticWorkspaceContext(
             currentPath = path,
-            workspaceResolver = createWorkspaceResolver(snapshot),
+            workspaceResolver = analysisWorkspaceResolverFor(snapshot, path),
             overlayGlobals = snapshot.builtinOverlay.globals,
-            layoutPropertyExtensions = LuaLayoutPropertiesMetadata.parse(snapshot.metadata)
+            layoutPropertyExtensions = layoutPropertyExtensionsFor(snapshot.metadata)
         )
     }
 
@@ -325,15 +442,19 @@ open class LuaWorkspaceEngine(
         reportBinding: ((VirtualPath, Int) -> Unit)? = null,
         preparedBindings: Map<VirtualPath, BinderPassResult> = emptyMap()
     ): WorkspaceSnapshot {
+        // Parse layout property extensions once for this build/update rather than per file.
+        layoutPropertyExtensionsFor(baseSnapshot.metadata)
         val files = linkedMapOf<VirtualPath, WorkspaceSnapshot.FileSnapshot>()
         baseSnapshot.files.forEach { (path, fileSnapshot) ->
             if (path !in pathsToAnalyze) {
-                val existing = previous?.files?.get(path)?.semanticFile ?: fileSnapshot.semanticFile
-                // Data-class copy carries the whole stored FileSnapshot forward — including the
-                // analysis-derived publicFingerprint.globalSymbolsFingerprint. Files that are
-                // not re-analyzed must keep the value the dirty-set planner compared them
-                // against, or every subsequent update would see a false global-surface change.
-                files[path] = if (existing == null) fileSnapshot else fileSnapshot.copy(semanticFile = existing)
+                val previousFile = previous?.files?.get(path)
+                val existing = previousFile?.semanticFile ?: fileSnapshot.semanticFile
+                // Carry unaffected FileSnapshots by reference when their semanticFile is already
+                // attached (the common update() case), avoiding O(N_files) wrapper copies.
+                files[path] = when {
+                    existing == null || existing === fileSnapshot.semanticFile -> fileSnapshot
+                    else -> fileSnapshot.copy(semanticFile = existing)
+                }
             } else {
                 files[path] = fileSnapshot.copy(semanticFile = null)
             }
@@ -350,12 +471,24 @@ open class LuaWorkspaceEngine(
         )
 
         val analysisOrder = semanticAnalysisOrder(pathsToAnalyze, baseSnapshot.graph)
-        analysisOrder.forEachIndexed { index, path ->
-            checkAnalysisCancellation()
-            reportBinding?.invoke(path, index)
-            analyzePathInto(files, path, sources, previous, analysisInput, analysisSnapshot, preparedBindings[path])
-            checkAnalysisCancellation()
-            reportBinding?.invoke(path, index + 1)
+        val singleEditPath = pathsToAnalyze.singleOrNull()
+        val reusedResolver = if (singleEditPath != null && previous != null) {
+            findReusableResolverForSingleEdit(singleEditPath, baseSnapshot, files)
+        } else {
+            null
+        }
+        activeReusableResolver = reusedResolver
+        try {
+            analysisOrder.forEachIndexed { index, path ->
+                checkAnalysisCancellation()
+                reportBinding?.invoke(path, index)
+                analyzePathInto(files, path, sources, previous, analysisInput, analysisSnapshot, preparedBindings[path])
+                checkAnalysisCancellation()
+                reportBinding?.invoke(path, index + 1)
+            }
+        } finally {
+            activeReusableResolver = null
+            clearTransientAnalysisResolverCache()
         }
 
         // Cycle re-analysis pass. Members of a multi-member strongly connected component are
@@ -413,11 +546,27 @@ open class LuaWorkspaceEngine(
                 }
             }
         }
+        // Record the warmed analysis resolver for future single-file body-only edits when
+        // no cycle re-analysis ran (every file's dependencies are finalized in `files`).
+        if (cycleReAnalysis.isEmpty()) {
+            val warmedResolver = reusedResolver ?: analysisOrder.lastOrNull()?.let { lastPath ->
+                files[lastPath]?.semanticFile?.snapshot?.workspaceContext?.workspaceResolver
+            }
+            if (warmedResolver != null) {
+                recordReusableResolverState(baseSnapshot, files, warmedResolver)
+            }
+        } else {
+            reusableResolverState = null
+        }
         // Published models and checkers must read the same finalized dependency view.
-        // Only dirty documents receive new query state; unaffected immutable revisions
-        // retain their warmed model because the planner proved their inputs unchanged.
+        // Dirty documents rebuild their model against `finalResolver`; unaffected immutable
+        // revisions retain their warmed model and active import map, using the lightweight
+        // `withReboundResolver` path (no `importedSymbolsFor` / `deferredDependencyGlobalNamesFor`
+        // recomputation) so every stored context points at the single finalized resolver.
         val assembledSnapshot = baseSnapshot.copy(files = files.toMap())
         val finalResolver = createWorkspaceResolver(assembledSnapshot)
+        val resolverRevision = ++resolverRevisionCounter
+        val fileCount = assembledSnapshot.files.size
         val repointedFiles = assembledSnapshot.files.mapValues { (path, fileSnapshot) ->
             val semanticFile = fileSnapshot.semanticFile ?: return@mapValues fileSnapshot
             val storedContext = semanticFile.snapshot.workspaceContext
@@ -426,17 +575,52 @@ open class LuaWorkspaceEngine(
             if (storedContext.workspaceResolver == null || storedContext.currentPath == null) {
                 return@mapValues fileSnapshot
             }
-            val repointedContext = storedContext.copy(
-                workspaceResolver = finalResolver,
-                // The composed lambdas close over the stale per-document resolver; drop them so
-                // withWorkspaceImportEffects recomposes fresh against finalResolver, falling
-                // back through the resolver-independent baseResolve* chain.
-                resolveImportedSymbol = null,
-                resolveImportTarget = null
-            ).withWorkspaceImportEffects()
             val repointed = if (path in pathsToAnalyze) {
+                // In post-order analysis, every non-cycle dependency of `path` was already
+                // finalized in `files` before analyzePathInto(path) ran, so storedContext's
+                // importedSymbols are already authoritative. Only cycle members need a fresh
+                // withWorkspaceImportEffects() pass against finalResolver.
+                val inCycle = (assembledSnapshot.graph.stronglyConnectedComponentByFile[path]?.size ?: 0) > 1 ||
+                    assembledSnapshot.graph.resolvedDependencies[path].orEmpty().any { it.provider.path == path }
+                val repointedContext = if (!inCycle) {
+                    storedContext.copy(
+                        resolveImportedSymbol = null,
+                        resolveImportTarget = null
+                    ).withReboundResolver(
+                        resolver = finalResolver,
+                        revision = resolverRevision,
+                        fileCount = fileCount,
+                        graph = assembledSnapshot.graph,
+                        extraProviders = assembledSnapshot.extraProviders,
+                        builtinOverlay = assembledSnapshot.builtinOverlay
+                    )
+                } else {
+                    storedContext.copy(
+                        workspaceResolver = finalResolver,
+                        // The composed lambdas close over the stale per-document resolver; drop them so
+                        // withWorkspaceImportEffects recomposes fresh against finalResolver, falling
+                        // back through the resolver-independent baseResolve* chain.
+                        resolveImportedSymbol = null,
+                        resolveImportTarget = null,
+                        workspaceResolverRevision = resolverRevision,
+                        workspaceResolverFileCount = fileCount,
+                        workspaceResolverGraph = assembledSnapshot.graph,
+                        workspaceResolverExtraProviders = assembledSnapshot.extraProviders,
+                        workspaceResolverBuiltinOverlay = assembledSnapshot.builtinOverlay
+                    ).withWorkspaceImportEffects()
+                }
                 semanticPipeline.withWorkspaceContext(semanticFile.snapshot, repointedContext)
-            } else semanticFile.snapshot.copy(workspaceContext = repointedContext)
+            } else {
+                val reboundContext = storedContext.withReboundResolver(
+                    resolver = finalResolver,
+                    revision = resolverRevision,
+                    fileCount = fileCount,
+                    graph = assembledSnapshot.graph,
+                    extraProviders = assembledSnapshot.extraProviders,
+                    builtinOverlay = assembledSnapshot.builtinOverlay
+                )
+                semanticFile.snapshot.copy(workspaceContext = reboundContext)
+            }
             fileSnapshot.copy(
                 semanticFile = WorkspaceSemanticFile(
                     path = semanticFile.path,
@@ -519,11 +703,21 @@ open class LuaWorkspaceEngine(
         // bound globals. Only semantic analysis can derive it, so it is joined onto the stored
         // publicFingerprint copy here rather than in analyzeFile; the cycle re-analysis pass and
         // the update() pre-plan upsert pass both run through this same store, so every stored
-        // snapshot ends up with the authoritative value for its final semantic state. The
-        // token range index captures complete source writes without invoking the evaluator.
-        files[path] = fileSnapshot
-            .withGlobalSymbolsFingerprint(path, semanticSnapshot.binder)
-            .copy(semanticFile = semanticFile)
+        // snapshot ends up with the authoritative value for its final semantic state. When the
+        // pre-plan pass already computed the exact same binder's global fingerprint, skip the
+        // redundant recomputation and hash pass.
+        val existingPublicFp = fileSnapshot.publicFingerprint
+        val reusePrePlanGlobalFp = preparedBinder != null &&
+            semanticSnapshot.binder === preparedBinder &&
+            existingPublicFp != null &&
+            existingPublicFp.globalSymbolsFingerprint.isNotEmpty()
+        files[path] = if (reusePrePlanGlobalFp) {
+            fileSnapshot.copy(semanticFile = semanticFile)
+        } else {
+            fileSnapshot
+                .withGlobalSymbolsFingerprint(path, semanticSnapshot.binder)
+                .copy(semanticFile = semanticFile)
+        }
     }
 
     /**
@@ -535,12 +729,26 @@ open class LuaWorkspaceEngine(
     private fun WorkspaceSnapshot.FileSnapshot.withGlobalSymbolsFingerprint(
         path: VirtualPath,
         binder: BinderPassResult
-    ): WorkspaceSnapshot.FileSnapshot = copy(
-        publicFingerprint = (publicFingerprint
-            ?: WorkspacePublicFingerprint.from(documentFacts, moduleExportSurface))
-            .copy(globalSymbolsFingerprint = globalSymbolsFingerprint(binder.scopeGraph.globalWrites, documentRevisions.require(path).tokenFingerprint),
-                globalWriteNames = binder.scopeGraph.globalWriteNames)
-    )
+    ): WorkspaceSnapshot.FileSnapshot {
+        val base = publicFingerprint
+            ?: WorkspacePublicFingerprint.from(documentFacts, moduleExportSurface)
+        val updated = base.copy(
+            globalSymbolsFingerprint = globalSymbolsFingerprint(
+                binder.scopeGraph.globalWrites,
+                documentRevisions.require(path).tokenFingerprint
+            ),
+            globalWriteNames = binder.scopeGraph.globalWriteNames
+        )
+        updated.freeReferencedNames = base.freeReferencedNames
+        val introduced = linkedSetOf<String>()
+        for (decl in binder.declarationIndex.declarations) {
+            if (decl.kind == DeclarationKind.GLOBAL && decl.origin == DeclarationOrigin.AST) {
+                introduced.add(decl.name)
+            }
+        }
+        updated.introducedGlobalNames = introduced
+        return copy(publicFingerprint = updated)
+    }
 
     private fun semanticAnalysisOrder(
         pathsToAnalyze: Set<VirtualPath>,
@@ -598,20 +806,29 @@ open class LuaWorkspaceEngine(
      * one pass (`analyzeFile` here, provider discovery in the JVM engine). Memoizing them keeps
      * that to a single AST walk per document revision instead of one walk per consumer.
      */
+    private val freeReferencedNamesCache = HashMap<VirtualPath, Pair<String, Set<String>>>()
+
     protected fun documentFacts(path: VirtualPath, source: String): DocumentFacts {
         val parsed = parseWorkspaceResult(path, source)
         val revision = documentRevisions.require(path)
         revision.facts?.let { return it }
-        val facts = analysisStage("facts", path) {
-            DocumentFactsCollector.collect(path, parsed.chunk)
+        val collected = analysisStage("facts", path) {
+            DocumentFactsCollector.collectWithFreeNames(path, parsed.chunk)
         }
-        revision.facts = facts
-        return facts
+        revision.facts = collected.facts
+        freeReferencedNamesCache[path] = revision.fingerprint to collected.freeReferencedNames
+        return collected.facts
+    }
+
+    private fun freeReferencedNamesFor(path: VirtualPath, revisionFingerprint: String): Set<String>? {
+        val cached = freeReferencedNamesCache[path] ?: return null
+        return if (cached.first == revisionFingerprint) cached.second else null
     }
 
     /** Drops per-path caches for documents that left the workspace. */
     private fun retainCachedDocuments(paths: Set<VirtualPath>) {
         documentRevisions.retain(paths)
+        freeReferencedNamesCache.keys.retainAll(paths)
     }
 
     private fun analyzeFile(path: VirtualPath, source: String): WorkspaceSnapshot.FileSnapshot {
@@ -621,20 +838,49 @@ open class LuaWorkspaceEngine(
         val exportSurface = analysisStage("exports", path) {
             ModuleExportCollector.collect(chunk, facts, legacyEnvironment)
         }
-        val publicTypeAnnotations = source.lineSequence()
-            .map(String::trim)
-            .filter { it.startsWith("---@") }
-            .joinToString("\n")
-        val publicFingerprint = WorkspacePublicFingerprint.from(facts, exportSurface, publicTypeAnnotations)
+        val publicTypeAnnotations = extractPublicTypeAnnotations(source)
+        val revisionFingerprint = documentRevisions.require(path).fingerprint
+        val publicFingerprint = WorkspacePublicFingerprint.from(facts, exportSurface, publicTypeAnnotations).also {
+            it.freeReferencedNames = freeReferencedNamesFor(path, revisionFingerprint)
+        }
 
         return WorkspaceSnapshot.FileSnapshot(
-            cacheKey = documentRevisions.require(path).fingerprint,
+            cacheKey = revisionFingerprint,
             documentFacts = facts,
             factsSignature = graphReuseRangeSignature(facts),
             legacyModuleEnvironment = legacyEnvironment,
             moduleExportSurface = exportSurface,
             publicFingerprint = publicFingerprint
         )
+    }
+
+    private fun extractPublicTypeAnnotations(source: String): String {
+        val firstMarker = source.indexOf("---@")
+        if (firstMarker < 0) return ""
+        val sb = StringBuilder(128)
+        var lineStart = 0
+        val len = source.length
+        while (lineStart <= len) {
+            var lineEnd = source.indexOf('\n', lineStart)
+            if (lineEnd < 0) lineEnd = len
+            var trimStart = lineStart
+            var trimEnd = lineEnd
+            if (trimEnd > trimStart && source[trimEnd - 1] == '\r') trimEnd--
+            while (trimStart < trimEnd && source[trimStart].isWhitespace()) trimStart++
+            while (trimEnd > trimStart && source[trimEnd - 1].isWhitespace()) trimEnd--
+            if (trimEnd - trimStart >= 4 &&
+                source[trimStart] == '-' &&
+                source[trimStart + 1] == '-' &&
+                source[trimStart + 2] == '-' &&
+                source[trimStart + 3] == '@'
+            ) {
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append(source, trimStart, trimEnd)
+            }
+            if (lineEnd == len) break
+            lineStart = lineEnd + 1
+        }
+        return sb.toString()
     }
 
     /**
@@ -701,6 +947,18 @@ open class LuaWorkspaceEngine(
         sources: Map<VirtualPath, String>,
         overlay: BuiltinOverlaySnapshot
     ): Map<VirtualPath, BinderPassResult> {
+        if (paths.isEmpty()) return emptyMap()
+        if (paths.size == 1) {
+            val path = paths[0]
+            val chunk = parseWorkspaceResult(path, sources.getValue(path)).chunk
+            val bound = analysisStage("binding", path) {
+                val comments = documentRevisions.comments(path) {
+                    commentAttachPass.attach(chunk)
+                }
+                semanticPipeline.bindForGlobalFingerprint(chunk, overlay.globals, comments)
+            }
+            return mapOf(path to bound)
+        }
         val chunks = paths.associateWith { parseWorkspaceResult(it, sources.getValue(it)).chunk }
         return paths.zip(mapIndependentDocuments(paths) { path ->
             // TypeResolver has mutable per-pass state; never share it between workers.

@@ -187,9 +187,10 @@ object TypeRelations {
                 "java.lang.Number", "java.lang.Byte", "java.lang.Short", "java.lang.Integer",
                 "java.lang.Long", "java.lang.Float", "java.lang.Double" -> primitive.kind == PrimitiveType.Kind.NUMBER
                 "java.lang.Boolean" -> primitive.kind == PrimitiveType.Kind.BOOLEAN
-                "java.io.Serializable", "java.lang.Comparable" -> primitive.kind in setOf(
-                    PrimitiveType.Kind.STRING, PrimitiveType.Kind.NUMBER, PrimitiveType.Kind.BOOLEAN
-                )
+                "java.io.Serializable", "java.lang.Comparable" ->
+                    primitive.kind == PrimitiveType.Kind.STRING ||
+                        primitive.kind == PrimitiveType.Kind.NUMBER ||
+                        primitive.kind == PrimitiveType.Kind.BOOLEAN
                 else -> false
             }
             if (accepted) return true

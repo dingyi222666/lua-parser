@@ -3,6 +3,7 @@ package lsp
 import io.github.dingyi222666.luaparser.lsp.LuaLanguageServer
 import io.github.dingyi222666.luaparser.lsp.LuaLanguageService
 import io.github.dingyi222666.luaparser.lsp.LuaTextDocumentService
+import org.eclipse.lsp4j.CodeActionKind
 import org.eclipse.lsp4j.DidChangeTextDocumentParams
 import org.eclipse.lsp4j.DidCloseTextDocumentParams
 import org.eclipse.lsp4j.DidOpenTextDocumentParams
@@ -87,11 +88,13 @@ class LspRealProjectEditorLifecycleTddTest {
         assertNotNull(caps.foldingRangeProvider)
         assertNotNull(caps.selectionRangeProvider)
         assertNotNull(caps.renameProvider)
-        // Adversarial audit: onTypeFormatting reformatted the whole buffer on every d/n
-        // keystroke and the codeAction collector was permanently empty — both capabilities
-        // are intentionally NOT advertised (fail-closed policy).
+        // onTypeFormatting reformatted the whole buffer on every d/n keystroke and is
+        // intentionally NOT advertised (fail-closed policy).
         assertNull(caps.documentOnTypeFormattingProvider)
-        assertNull(caps.codeActionProvider)
+        // codeActionProvider advertises QuickFix now that LspCodeActionProvider implements real quick fixes.
+        assertNotNull(caps.codeActionProvider)
+        assertTrue(caps.codeActionProvider.isRight)
+        assertTrue(CodeActionKind.QuickFix in caps.codeActionProvider.right.codeActionKinds.orEmpty())
         assertNotNull(caps.documentFormattingProvider)
     }
 

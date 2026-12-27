@@ -16,14 +16,24 @@ object WorkspaceDirtySetPlanner {
         previous: WorkspaceSnapshot,
         current: WorkspaceSnapshot
     ): Result {
-        // Both changed-file comparisons run over the same (files, extraProviders) merged views;
-        // built once here instead of inside each comparison.
-        val previousSnapshots = previous.files + previous.extraProviders
-        val currentSnapshots = current.files + current.extraProviders
-        val (changedFiles, publicSurfaceChangedFiles) =
-            changedFileSets(previousSnapshots, currentSnapshots)
-        val activeProviderChangedModuleNames = activeProviderChangedModuleNames(previous.graph, current.graph)
-        val filesWithRequireResolutionChanged = filesWithRequireResolutionChanged(previous.graph, current.graph)
+        // When extraProviders is unchanged by reference (common single-file edit case),
+        // only diff user `files`. When extraProviders changed, diff files + extraProviders
+        // in a single pass without copying both maps into merged snapshots.
+        val (changedFiles, publicSurfaceChangedFiles) = if (previous.extraProviders === current.extraProviders) {
+            changedFileSets(previous.files, emptyMap(), current.files, emptyMap())
+        } else {
+            changedFileSets(previous.files, previous.extraProviders, current.files, current.extraProviders)
+        }
+        val activeProviderChangedModuleNames = if (previous.graph === current.graph) {
+            emptySet()
+        } else {
+            activeProviderChangedModuleNames(previous.graph, current.graph)
+        }
+        val filesWithRequireResolutionChanged = if (previous.graph === current.graph) {
+            emptySet()
+        } else {
+            filesWithRequireResolutionChanged(previous.graph, current.graph)
+        }
         val seeAllFallbackDocuments = seeAllFallbackDocumentsWithBuiltinGlobalsChanged(previous, current)
 
         val reverseDirty = reverseDependencyDirtyClosure(
@@ -60,42 +70,58 @@ object WorkspaceDirtySetPlanner {
         )
     }
 
-    /** Changed-path and public-surface-changed-path sets share the merged-snapshot walk. */
+    /** Changed-path and public-surface-changed-path sets share a single pass without merging maps. */
     private fun changedFileSets(
-        previousSnapshots: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>,
-        currentSnapshots: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>
+        previousFiles: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>,
+        previousExtra: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>,
+        currentFiles: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>,
+        currentExtra: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>
     ): Pair<Set<VirtualPath>, Set<VirtualPath>> {
-        val allPaths = previousSnapshots.keys + currentSnapshots.keys
-        val changedFiles = allPaths.filterTo(linkedSetOf()) { path ->
-            val previous = previousSnapshots[path]
-            val current = currentSnapshots[path]
-            if (previous === current) return@filterTo false
-            if (previous == null || current == null) return@filterTo true
-            // Whole-FileSnapshot structural equals deep-walks the semantic model
-            // (ModuleType → JavaClassType → hundreds of members) for every provider
-            // path on every update — device-measured seconds of pure equals/hashCode
-            // per update. What distinguishes a changed document for dirty planning is
-            // exactly its source, its public fingerprint and its recovery diagnostics;
-            // identical triples mean an unchanged public surface.
-            previous.semanticFile?.source != current.semanticFile?.source ||
+        val changedFiles = linkedSetOf<VirtualPath>()
+        val publicSurfaceChangedFiles = linkedSetOf<VirtualPath>()
+        val hasExtra = previousExtra.isNotEmpty() || currentExtra.isNotEmpty()
+        val visited = HashSet<VirtualPath>(
+            (previousFiles.size + currentFiles.size + previousExtra.size + currentExtra.size).coerceAtLeast(16)
+        )
+
+        fun inspect(path: VirtualPath) {
+            if (!visited.add(path)) return
+            val previous = if (hasExtra) (previousExtra[path] ?: previousFiles[path]) else previousFiles[path]
+            val current = if (hasExtra) (currentExtra[path] ?: currentFiles[path]) else currentFiles[path]
+            if (previous === current) return
+            val isChanged = previous == null || current == null ||
+                // Whole-FileSnapshot structural equals deep-walks the semantic model
+                // (ModuleType -> JavaClassType -> hundreds of members) for every provider
+                // path on every update — device-measured seconds of pure equals/hashCode
+                // per update. What distinguishes a changed document for dirty planning is
+                // exactly its source, its public fingerprint and its recovery diagnostics;
+                // identical triples mean an unchanged public surface.
+                previous.semanticFile?.source != current.semanticFile?.source ||
                 previous.cacheKey != current.cacheKey ||
                 previous.factsSignature != current.factsSignature ||
                 previous.publicFingerprint != current.publicFingerprint ||
                 previous.semanticFile?.recoveryDiagnostics != current.semanticFile?.recoveryDiagnostics ||
                 previous.semanticFile?.model?.getDiagnostics() != current.semanticFile?.model?.getDiagnostics()
-        }
-        val publicSurfaceChangedFiles = allPaths.filterTo(linkedSetOf()) { path ->
-            val previousFingerprint = previousSnapshots[path]?.publicFingerprint
-            val currentFingerprint = currentSnapshots[path]?.publicFingerprint
-            // Both comparisons below run over the same four previous/current (files,
-            // extraProviders) combinations the merged maps encode. The global-symbols
-            // fingerprint changes when a provider's non-exported globals change — invisible to
-            // the export-surface `value` — and must flag the provider so its consumers are
-            // re-analyzed and re-bind those globals through the module resolver. Empty on both
-            // sides means "never analyzed" (extra providers) and compares equal.
-            previousFingerprint?.value != currentFingerprint?.value ||
+            if (isChanged) {
+                changedFiles.add(path)
+            }
+            val previousFingerprint = previous?.publicFingerprint
+            val currentFingerprint = current?.publicFingerprint
+            // The global-symbols fingerprint changes when a provider's non-exported globals
+            // change — invisible to the export-surface `value` — and must flag the provider
+            // so its consumers are re-analyzed and re-bind those globals through the module
+            // resolver. Empty on both sides means "never analyzed" (extra providers) and compares equal.
+            if (previousFingerprint?.value != currentFingerprint?.value ||
                 previousFingerprint?.globalSymbolsFingerprint != currentFingerprint?.globalSymbolsFingerprint
+            ) {
+                publicSurfaceChangedFiles.add(path)
+            }
         }
+
+        previousFiles.keys.forEach(::inspect)
+        if (hasExtra) previousExtra.keys.forEach(::inspect)
+        currentFiles.keys.forEach(::inspect)
+        if (hasExtra) currentExtra.keys.forEach(::inspect)
         return changedFiles to publicSurfaceChangedFiles
     }
 
@@ -134,26 +160,46 @@ object WorkspaceDirtySetPlanner {
         filesWithRequireResolutionChanged: Set<VirtualPath>,
         seeAllFallbackDocuments: Set<VirtualPath>
     ): Set<VirtualPath> {
+        if (publicSurfaceChangedFiles.isEmpty() &&
+            activeProviderChangedModuleNames.isEmpty() &&
+            filesWithRequireResolutionChanged.isEmpty() &&
+            seeAllFallbackDocuments.isEmpty()
+        ) {
+            return emptySet()
+        }
         val seedFiles = filesWithRequireResolutionChanged.filterTo(linkedSetOf()) { it in current.files }
         seedFiles += seeAllFallbackDocuments
-        val globalReaders = buildMap<String, MutableSet<VirtualPath>> {
-            current.files.forEach { (path, file) ->
-                file.documentFacts?.referencedNames.orEmpty().forEach { name ->
-                    getOrPut(name) { linkedSetOf() } += path
-                }
+        val globalReaders = HashMap<String, MutableSet<VirtualPath>>()
+        current.files.forEach { (path, file) ->
+            // Prefer exact free (non-locally-bound) read roots when collected, falling back
+            // to documentFacts.referencedNames for synthetic/legacy snapshots.
+            val readNames = file.publicFingerprint?.freeReferencedNames
+                ?: file.documentFacts?.referencedNames.orEmpty()
+            readNames.forEach { name ->
+                globalReaders.getOrPut(name) { linkedSetOf() } += path
             }
         }
-        fun sharedGlobalDependents(path: VirtualPath): Set<VirtualPath> = buildSet {
-            val names = previous.files[path]?.publicFingerprint?.globalWriteNames.orEmpty() +
-                current.files[path]?.publicFingerprint?.globalWriteNames.orEmpty()
-            names.forEach { name -> addAll(globalReaders[name].orEmpty()) }
-            remove(path)
+        fun sharedGlobalDependents(path: VirtualPath): Set<VirtualPath> {
+            // Shared globals without a require/import edge only propagate introduced AST globals
+            // (never builtin/global extensions like `table.map = ...` or `activity.actionBar.elevation = 1`,
+            // which only flow over explicit graph.reverseDependencies edges). Fall back to
+            // globalWriteNames for synthetic/legacy snapshots without introducedGlobalNames.
+            val prevFp = previous.files[path]?.publicFingerprint
+            val currFp = current.files[path]?.publicFingerprint
+            val prevNames = prevFp?.introducedGlobalNames ?: prevFp?.globalWriteNames
+            val currNames = currFp?.introducedGlobalNames ?: currFp?.globalWriteNames
+            if (prevNames.isNullOrEmpty() && currNames.isNullOrEmpty()) return emptySet()
+            val result = linkedSetOf<VirtualPath>()
+            prevNames?.forEach { name -> globalReaders[name]?.let(result::addAll) }
+            currNames?.forEach { name -> globalReaders[name]?.let(result::addAll) }
+            result.remove(path)
+            return result
         }
 
         publicSurfaceChangedFiles.forEach { path ->
-            seedFiles += previous.graph.reverseDependencies[path].orEmpty() +
-                current.graph.reverseDependencies[path].orEmpty() +
-                currentExtraProviderConsumers(path, current)
+            previous.graph.reverseDependencies[path]?.let(seedFiles::addAll)
+            current.graph.reverseDependencies[path]?.let(seedFiles::addAll)
+            seedFiles += currentExtraProviderConsumers(path, current)
             val before = previous.files[path]?.publicFingerprint
             val after = current.files[path]?.publicFingerprint
             if (before?.globalSymbolsFingerprint != after?.globalSymbolsFingerprint || before?.value != after?.value) {
@@ -165,19 +211,26 @@ object WorkspaceDirtySetPlanner {
             seedFiles += consumersOfModule(moduleName, previous.graph) + consumersOfModule(moduleName, current.graph)
         }
 
-        val reverseEdges = linkedMapOf<VirtualPath, Set<VirtualPath>>()
-        (previous.graph.reverseDependencies.keys + current.graph.reverseDependencies.keys +
-            previous.files.keys + current.files.keys).forEach { path ->
-            reverseEdges[path] = previous.graph.reverseDependencies[path].orEmpty() +
-                current.graph.reverseDependencies[path].orEmpty() + sharedGlobalDependents(path)
-        }
-
+        // Expand reverse edges lazily only for visited nodes instead of materializing
+        // reverseEdges for every provider/extra-provider path in the workspace graph.
         val queue = ArrayDeque(seedFiles)
         val visited = linkedSetOf<VirtualPath>()
         while (queue.isNotEmpty()) {
             val path = queue.removeFirst()
             if (!visited.add(path)) { continue }
-            reverseEdges[path].orEmpty().sortedBy { it.value }.forEach(queue::addLast)
+            val prevRev = previous.graph.reverseDependencies[path]
+            val currRev = current.graph.reverseDependencies[path]
+            val shared = sharedGlobalDependents(path)
+            if (prevRev.isNullOrEmpty() && currRev.isNullOrEmpty() && shared.isEmpty()) continue
+            val neighbors = linkedSetOf<VirtualPath>()
+            prevRev?.let(neighbors::addAll)
+            currRev?.let(neighbors::addAll)
+            neighbors.addAll(shared)
+            if (neighbors.size == 1) {
+                queue.addLast(neighbors.first())
+            } else {
+                neighbors.sortedBy { it.value }.forEach(queue::addLast)
+            }
         }
         return visited.filterTo(linkedSetOf()) { it in current.files }
     }

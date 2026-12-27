@@ -12,12 +12,11 @@
  *      workspace/didChangeConfiguration (the server is push-configuration).
  *
  * Launch modes, chosen automatically per server start:
- *   - classpath mode (default artifact today): the published jvmJar is a thin
- *     jar with no Main-Class manifest attribute, so if a sibling `lib` folder
- *     exists next to the jar we launch:
- *         java <jvmArgs> -cp <jarPath><sep><lib>/* io.github...LuaLanguageServerLauncherKt
- *   - jar mode (future fat jar / relocated artifact):
+ *   - fat jar mode (default, built by `./gradlew lspFatJar`):
  *         java <jvmArgs> -jar <jarPath>
+ *   - thin jar + classpath mode (fallback when using `./gradlew jvmJar` +
+ *     `./gradlew stageLspServer` or a sibling `lib` directory):
+ *         java <jvmArgs> -cp <jarPath><sep><lib>/* io.github...LuaLanguageServerLauncherKt
  */
 
 const vscode = require('vscode');
@@ -32,6 +31,7 @@ const {
 
 const CLIENT_ID = 'androluaLuaSupport';
 const CLIENT_NAME = 'AndroLua Lua Support';
+const DEFAULT_JAR_PATH = 'build/libs/luaparser-lsp-all.jar';
 const SERVER_MAIN_CLASS =
     'io.github.dingyi222666.luaparser.lsp.LuaLanguageServerLauncherKt';
 
@@ -52,7 +52,7 @@ function showLaunchError(message) {
 function readConfig() {
     const config = vscode.workspace.getConfiguration('luaparser');
     return {
-        jarPath: config.get('jarPath', 'build/libs/luaparser-jvm-1.0.4.jar'),
+        jarPath: config.get('jarPath', DEFAULT_JAR_PATH),
         javaPath: config.get('javaPath', 'java'),
         jvmArgs: config.get('jvmArgs', []),
         serverSettings: config.get('serverSettings', {}),
@@ -60,9 +60,36 @@ function readConfig() {
 }
 
 /**
+ * Scans a directory for a thin `luaparser-jvm-*.jar` fallback when the fat jar
+ * has not been built yet.
+ */
+function findFallbackThinJar(baseDir) {
+    const searchDirs = [
+        path.join(baseDir, 'build', 'libs'),
+        path.join(baseDir, 'build', 'lsp', 'lib'),
+    ];
+    for (const dir of searchDirs) {
+        try {
+            const entries = fs.readdirSync(dir)
+                .filter((name) => /^luaparser-jvm-.*\.jar$/i.test(name))
+                .sort()
+                .reverse();
+            if (entries.length > 0) {
+                return path.join(dir, entries[0]);
+            }
+        } catch {
+            // Directory does not exist.
+        }
+    }
+    return null;
+}
+
+/**
  * Resolves the configured jar path. Absolute paths are used as-is; relative
- * paths are resolved against the first workspace folder, then the extension
- * install directory (so the repo default works when luaparser itself is open).
+ * paths are resolved against the workspace folders, the extension install
+ * directory, and (for in-repo development) the repository root. If the default
+ * fat jar is absent, falls back to `build/libs/luaparser-jvm-*.jar` or
+ * `build/lsp/lib/luaparser-jvm-*.jar` when present.
  */
 function resolveServerJar(extensionPath) {
     const raw = readConfig().jarPath.trim();
@@ -75,43 +102,74 @@ function resolveServerJar(extensionPath) {
     const bases = (vscode.workspace.workspaceFolders || [])
         .map((folder) => folder.uri.fsPath);
     bases.push(extensionPath);
-    const candidates = bases.map((base) => path.join(base, raw));
+    const repoRootCandidate = path.resolve(extensionPath, '..', '..');
+    if (fs.existsSync(path.join(repoRootCandidate, 'build.gradle.kts'))) {
+        bases.push(repoRootCandidate);
+    }
+    const uniqueBases = [...new Set(bases)];
+    const candidates = uniqueBases.map((base) => path.join(base, raw));
     const existing = candidates.find((candidate) => fs.existsSync(candidate));
-    return { jarPath: existing || candidates[0] };
+    if (existing) {
+        return { jarPath: existing };
+    }
+    if (raw === DEFAULT_JAR_PATH) {
+        for (const base of uniqueBases) {
+            const fallback = findFallbackThinJar(base);
+            if (fallback) {
+                return { jarPath: fallback };
+            }
+        }
+    }
+    return { jarPath: candidates[0] };
+}
+
+function isFatJar(jarPath) {
+    return path.basename(jarPath).toLowerCase().endsWith('-all.jar');
+}
+
+function dirHasJars(dir, excludeFileName) {
+    try {
+        const entries = fs.readdirSync(dir);
+        return entries.some((entry) =>
+            entry.toLowerCase().endsWith('.jar') && entry !== excludeFileName);
+    } catch {
+        return false;
+    }
 }
 
 /**
- * The current repo artifact is a thin jar (no Main-Class manifest attribute),
- * so `java -jar` cannot run it. The server runs from a classpath of the jar
- * plus dependency jars staged in a `lib` folder next to the jar.
- * Returns the lib dir when it exists and holds at least one .jar.
+ * For thin jars (no Main-Class manifest attribute), locate dependency jars in a
+ * sibling `lib` folder (e.g. `build/libs/lib`), or in the jar's own directory
+ * when staged via `./gradlew stageLspServer` (`build/lsp/lib/`).
  */
 function findDependencyLibDir(jarPath) {
-    const libDir = path.join(path.dirname(jarPath), 'lib');
-    try {
-        const entries = fs.readdirSync(libDir);
-        const hasJars = entries.some((entry) =>
-            entry.toLowerCase().endsWith('.jar'));
-        return hasJars ? libDir : null;
-    } catch {
+    if (isFatJar(jarPath)) {
         return null;
     }
+    const jarDir = path.dirname(jarPath);
+    const siblingLib = path.join(jarDir, 'lib');
+    if (dirHasJars(siblingLib, null)) {
+        return siblingLib;
+    }
+    if (path.basename(jarDir).toLowerCase() === 'lib' && dirHasJars(jarDir, path.basename(jarPath))) {
+        return jarDir;
+    }
+    return null;
 }
 
 /**
  * Exact command line (stdio transport; the launcher reads LSP from stdin and
  * writes LSP to stdout, and needs no extra CLI arguments):
+ *   fat jar mode:   <java> <jvmArgs...> -jar <jarPath>
  *   classpath mode: <java> <jvmArgs...> -cp <jarPath><sep><lib>/* <MAIN_CLASS>
- *   jar mode:       <java> <jvmArgs...> -jar <jarPath>
  */
 function buildServerOptions(javaPath, jvmArgs, jarPath, libDir, cwd) {
     const args = jvmArgs.slice();
     if (libDir) {
-        args.push(
-            '-cp',
-            jarPath + path.delimiter + path.join(libDir, '*'),
-            SERVER_MAIN_CLASS,
-        );
+        const classpath = libDir === path.dirname(jarPath)
+            ? path.join(libDir, '*')
+            : jarPath + path.delimiter + path.join(libDir, '*');
+        args.push('-cp', classpath, SERVER_MAIN_CLASS);
     } else {
         args.push('-jar', jarPath);
     }
@@ -171,8 +229,7 @@ async function startServer(context) {
     if (resolved.error || !resolved.jarPath || !fs.existsSync(resolved.jarPath)) {
         showLaunchError(
             `Lua language server jar not found at "${resolved.jarPath || ''}". ` +
-                'Build it with "./gradlew jvmJar" (and stage dependency jars into a ' +
-                '"lib" folder next to it — see the extension README), or point ' +
+                'Build the runnable fat jar with "./gradlew lspFatJar", or point ' +
                 '"luaparser.jarPath" at an existing server jar.',
         );
         return false;
@@ -264,7 +321,9 @@ function deactivate() {
         configListener = null;
     }
     if (client) {
-        return client.stop();
+        const current = client;
+        client = null;
+        return current.stop();
     }
     return undefined;
 }

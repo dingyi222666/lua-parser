@@ -25,6 +25,9 @@ object TypeSyntaxRenderer {
             is FunctionTypeSyntax -> buildFunctionType(type)
             is ObjectTypeSyntax -> buildObjectType(type)
             is IndexTableTypeSyntax -> "table<${render(type.keyType)}, ${render(type.valueType)}>"
+            is KeyOfTypeSyntax -> "keyof ${render(type.targetType, currentPrecedence)}"
+            is IndexedAccessTypeSyntax -> "${render(type.baseType, currentPrecedence)}[${render(type.indexType, Precedence.TOP_LEVEL)}]"
+            is SubtractionTypeSyntax -> "${render(type.leftType, currentPrecedence)} - ${render(type.rightType, currentPrecedence, isRightChild = true)}"
         }
 
         return if (needsParentheses(type, currentPrecedence, parentPrecedence, isRightChild)) "($rendered)" else rendered
@@ -65,7 +68,12 @@ object TypeSyntaxRenderer {
             ""
         } else {
             type.typeParameters.joinToString(prefix = "<", postfix = ">", separator = ", ") { parameter ->
-                parameter.constraint?.let { "${parameter.name}: ${render(it)}" } ?: parameter.name
+                buildString {
+                    if (parameter.vararg) append("...")
+                    append(parameter.name)
+                    parameter.constraint?.let { append(": ").append(render(it)) }
+                    parameter.defaultType?.let { append(" = ").append(render(it)) }
+                }
             }
         }
 
@@ -85,7 +93,8 @@ object TypeSyntaxRenderer {
             }
         }
 
-        return "fun$typeParameterText($parameterText): ${render(type.returnType, Precedence.FUNCTION, isRightChild = true)}"
+        val asyncPrefix = if (type.isAsync) "async " else ""
+        return "${asyncPrefix}fun$typeParameterText($parameterText): ${render(type.returnType, Precedence.FUNCTION, isRightChild = true)}"
     }
 
     private fun buildObjectType(type: ObjectTypeSyntax): String {
@@ -110,10 +119,10 @@ object TypeSyntaxRenderer {
     private fun precedenceOf(type: TypeSyntax): Int {
         return when (type) {
             is UnionTypeSyntax -> Precedence.UNION
-            is IntersectionTypeSyntax -> Precedence.INTERSECTION
+            is IntersectionTypeSyntax, is SubtractionTypeSyntax -> Precedence.INTERSECTION
             is FunctionTypeSyntax -> Precedence.FUNCTION
             is MultiReturnTypeSyntax -> Precedence.MULTI_RETURN
-            is NullableTypeSyntax, is ArrayTypeSyntax, is VarargTypeSyntax -> Precedence.SUFFIX
+            is NullableTypeSyntax, is ArrayTypeSyntax, is VarargTypeSyntax, is IndexedAccessTypeSyntax, is KeyOfTypeSyntax -> Precedence.SUFFIX
             is GenericTypeSyntax -> Precedence.GENERIC
             is NamedTypeSyntax,
             is LiteralTypeSyntax,
@@ -143,7 +152,7 @@ object TypeSyntaxRenderer {
             return false
         }
 
-        return isRightChild && (type is UnionTypeSyntax || type is IntersectionTypeSyntax || type is MultiReturnTypeSyntax)
+        return isRightChild && (type is UnionTypeSyntax || type is IntersectionTypeSyntax || type is SubtractionTypeSyntax || type is MultiReturnTypeSyntax)
     }
 
     private fun TypeSyntax.requiresDelimitedMultiReturnParens(): Boolean {

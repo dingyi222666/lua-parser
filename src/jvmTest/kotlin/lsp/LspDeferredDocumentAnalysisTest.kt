@@ -59,7 +59,6 @@ class LspDeferredDocumentAnalysisTest {
         val uri = "file:///workspace/queued-completion.lua"
         val documents = LuaTextDocumentService(service)
         val params = CompletionParams(TextDocumentIdentifier(uri), Position(1, 6))
-        val workerStarted = CountDownLatch(1)
         val releaseWorker = CountDownLatch(1)
         val analysisStarted = CountDownLatch(1)
         val releaseAnalysis = CountDownLatch(1)
@@ -69,9 +68,13 @@ class LspDeferredDocumentAnalysisTest {
             assertTrue(documents.completion(params).get(15, TimeUnit.SECONDS).right.items.any { it.label == "oldMember" })
             val worker = LuaLanguageService::class.java.getDeclaredField("completionExecutor")
                 .apply { isAccessible = true }.get(service) as java.util.concurrent.ExecutorService
-            worker.submit {
-                workerStarted.countDown()
-                check(releaseWorker.await(15, TimeUnit.SECONDS))
+            val workerCount = (worker as? java.util.concurrent.ThreadPoolExecutor)?.maximumPoolSize ?: 1
+            val workerStarted = CountDownLatch(workerCount)
+            repeat(workerCount) {
+                worker.submit {
+                    workerStarted.countDown()
+                    check(releaseWorker.await(15, TimeUnit.SECONDS))
+                }
             }
             assertTrue(workerStarted.await(10, TimeUnit.SECONDS))
             val requested = documents.completion(params)

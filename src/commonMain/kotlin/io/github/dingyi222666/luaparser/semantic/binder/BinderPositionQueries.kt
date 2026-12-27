@@ -38,8 +38,15 @@ class BinderPositionQueries(
     }
 
     private val declarationIndexByPosition by lazy {
-        PositionRangeIndex(declarationIndex.declarations.mapIndexed { index, declaration ->
-            PositionRangeIndex.Entry(declaration.range, declaration, index)
+        // Builtin declarations carry ranges from virtual overlay documents (e.g. _G.lua),
+        // not the current file's coordinates; indexing them here would surface phantom
+        // builtins at coincidental line/column positions in user files.
+        PositionRangeIndex(declarationIndex.declarations.mapIndexedNotNull { index, declaration ->
+            if (declaration.origin == DeclarationOrigin.BUILTIN) {
+                null
+            } else {
+                PositionRangeIndex.Entry(declaration.range, declaration, index)
+            }
         })
     }
 

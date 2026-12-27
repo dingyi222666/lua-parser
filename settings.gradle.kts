@@ -39,15 +39,46 @@ dependencyResolutionManagement {
 
 rootProject.name = "luaparser"
 
-// Android embedding subproject: packages the jvmMain LSP stack as an
-// Android-consumable AAR without touching the root KMP contract
-// (see android/build.gradle.kts for the full rationale).
-include(":android")
-project(":android").projectDir = file("android")
+fun hasLocalPropertiesSdkDir(): Boolean {
+    val propsFile = file("local.properties")
+    if (!propsFile.isFile) return false
+    return propsFile.readLines().any { rawLine ->
+        val line = rawLine.trim()
+        line.startsWith("sdk.dir=") && line.substringAfter('=').isNotBlank()
+    }
+}
 
-// Minimal sora-editor style sample app embedding the LSP over a LocalSocket
-// (see android/sample/README.md). NOT built by android-verify CI yet; the app
-// is compiled on demand via `:android:sample:assembleDebug`.
-include(":android:sample")
-project(":android:sample").projectDir = file("android/sample")
+fun hasAndroidSdk(): Boolean {
+    val envSdk = listOf("ANDROID_HOME", "ANDROID_SDK_ROOT")
+        .mapNotNull { System.getenv(it)?.trim()?.takeIf(String::isNotEmpty) }
+        .any { file(it).isDirectory }
+    return envSdk || hasLocalPropertiesSdkDir()
+}
+
+val includeAndroidProperty = providers.gradleProperty("includeAndroid").orNull?.trim()
+val includeAndroid = when {
+    includeAndroidProperty.equals("false", ignoreCase = true) -> false
+    includeAndroidProperty.equals("true", ignoreCase = true) -> true
+    else -> hasAndroidSdk()
+}
+
+if (includeAndroid) {
+    // Android embedding subproject: packages the jvmMain LSP stack as an
+    // Android-consumable AAR without touching the root KMP contract
+    // (see android/build.gradle.kts for the full rationale).
+    include(":android")
+    project(":android").projectDir = file("android")
+
+    // Minimal sora-editor sample app embedding the LSP over a LocalSocket
+    // (see android/sample/README.md).
+    include(":android:sample")
+    project(":android:sample").projectDir = file("android/sample")
+} else {
+    val reason = if (includeAndroidProperty.equals("false", ignoreCase = true)) {
+        "-PincludeAndroid=false"
+    } else {
+        "Android SDK not detected (set ANDROID_HOME, ANDROID_SDK_ROOT, local.properties sdk.dir, or -PincludeAndroid=true)"
+    }
+    println("Skipping :android and :android:sample ($reason).")
+}
 

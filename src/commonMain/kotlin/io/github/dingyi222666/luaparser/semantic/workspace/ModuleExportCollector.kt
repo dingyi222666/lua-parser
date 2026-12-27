@@ -97,12 +97,13 @@ object ModuleExportCollector {
         }
         if (directTableReturn != null) {
             val tableType = analyzer.tableLiteralType(directTableReturn)
+            val members = analyzer.membersFromTableLiteral(directTableReturn, tableType)
             if (isAlyLayoutModule) {
                 return alyLayoutExportSurface(
                     moduleName = alyModuleName,
                     fields = tableType.fields,
                     methods = tableType.methods,
-                    members = analyzer.membersFromTableLiteral(directTableReturn),
+                    members = members,
                     sourceForm = ModuleExportSurface.SourceForm.RETURN_TABLE_LITERAL,
                     hasSeeAllFallback = legacyEnvironment.segments.any { it.hasSeeAllFallback },
                     moduleEnvironmentMode = legacyEnvironment.segments.lastOrNull()?.mode
@@ -117,13 +118,14 @@ object ModuleExportCollector {
                 sourceForm = ModuleExportSurface.SourceForm.RETURN_TABLE_LITERAL,
                 hasSeeAllFallback = legacyEnvironment.segments.any { it.hasSeeAllFallback },
                 moduleEnvironmentMode = legacyEnvironment.segments.lastOrNull()?.mode,
-                members = analyzer.membersFromTableLiteral(directTableReturn)
+                members = members
             )
         }
 
         if (exportRoot != null) {
             exportRoot.tableLiteral?.let {
-                exportTree.putTable(analyzer.tableLiteralType(it), analyzer.membersFromTableLiteral(it))
+                val tableType = analyzer.tableLiteralType(it)
+                exportTree.putTable(tableType, analyzer.membersFromTableLiteral(it, tableType))
             }
             analyzer.writes
                 .filter { it.path.isNotEmpty() && it.name in explicitRootNames }
@@ -279,9 +281,11 @@ object ModuleExportCollector {
             return null
         }
 
-        fun membersFromTableLiteral(table: TableConstructorExpression): List<ModuleExportSurface.MemberExport> {
-            val tableType = tableLiteralType(table)
-            return collectMembersFromTableType(tableType, tableLiteralRanges(table))
+        fun membersFromTableLiteral(
+            table: TableConstructorExpression,
+            precomputedTableType: TableType = tableLiteralType(table)
+        ): List<ModuleExportSurface.MemberExport> {
+            return collectMembersFromTableType(precomputedTableType, tableLiteralRanges(table))
         }
 
         private fun visitStatement(statement: StatementNode) {
@@ -764,12 +768,24 @@ object ModuleExportCollector {
 
     private fun collectMembersFromTableType(
         tableType: TableType,
-        ranges: Map<List<String>, Range?>,
-        prefix: List<String> = emptyList()
+        ranges: Map<List<String>, Range?>
     ): List<ModuleExportSurface.MemberExport> {
         val output = mutableListOf<ModuleExportSurface.MemberExport>()
+        appendMembersFromTableType(tableType, ranges, emptyList(), output)
+        if (output.size > 1) {
+            output.sortWith(EXPORT_MEMBER_COMPARATOR)
+        }
+        return output
+    }
+
+    private fun appendMembersFromTableType(
+        tableType: TableType,
+        ranges: Map<List<String>, Range?>,
+        prefix: List<String>,
+        output: MutableList<ModuleExportSurface.MemberExport>
+    ) {
         tableType.fields.forEach { (name, type) ->
-            val exportPath = prefix + name
+            val exportPath = if (prefix.isEmpty()) listOf(name) else prefix + name
             // Table-field export members stay FIELD even when the field type is FunctionType
             // (dot-style `function M.f()` / table-literal function values / assignments).
             // Only colon-style methods live in tableType.methods and surface as METHOD.
@@ -781,11 +797,11 @@ object ModuleExportCollector {
                 range = ranges[exportPath]
             )
             if (type is TableType) {
-                output += collectMembersFromTableType(type, ranges, exportPath)
+                appendMembersFromTableType(type, ranges, exportPath, output)
             }
         }
         tableType.methods.forEach { (name, type) ->
-            val exportPath = prefix + name
+            val exportPath = if (prefix.isEmpty()) listOf(name) else prefix + name
             output += ModuleExportSurface.MemberExport(
                 name = name,
                 exportPath = exportPath,
@@ -794,7 +810,58 @@ object ModuleExportCollector {
                 range = ranges[exportPath]
             )
         }
-        return output.sortedWith(compareBy<ModuleExportSurface.MemberExport>({ if (it.kind == SymbolKind.FIELD) 0 else 1 }, { it.exportPath.joinToString(".") }))
+    }
+
+    /**
+     * Zero-allocation comparator matching `(if (kind == FIELD) 0 else 1, exportPath.joinToString("."))`
+     * character-for-character without allocating joined strings during sorting.
+     */
+    private val EXPORT_MEMBER_COMPARATOR = Comparator<ModuleExportSurface.MemberExport> { a, b ->
+        val kindA = if (a.kind == SymbolKind.FIELD) 0 else 1
+        val kindB = if (b.kind == SymbolKind.FIELD) 0 else 1
+        if (kindA != kindB) return@Comparator kindA.compareTo(kindB)
+        compareDotJoinedPaths(a.exportPath, b.exportPath)
+    }
+
+    private fun compareDotJoinedPaths(a: List<String>, b: List<String>): Int {
+        var segA = 0
+        var idxA = 0
+        var segB = 0
+        var idxB = 0
+        while (true) {
+            val chA = nextJoinedChar(a, segA, idxA)
+            val chB = nextJoinedChar(b, segB, idxB)
+            if (chA != chB) return chA - chB
+            if (chA == -1) return 0
+            // Advance A
+            val curA = a[segA]
+            if (idxA < curA.length) {
+                idxA++
+            } else {
+                segA++
+                idxA = 0
+            }
+            // Advance B
+            val curB = b[segB]
+            if (idxB < curB.length) {
+                idxB++
+            } else {
+                segB++
+                idxB = 0
+            }
+        }
+    }
+
+    private fun nextJoinedChar(segments: List<String>, segIndex: Int, charIndex: Int): Int {
+        var s = segIndex
+        var c = charIndex
+        while (s < segments.size) {
+            val seg = segments[s]
+            if (c < seg.length) return seg[c].code
+            if (s + 1 < segments.size) return '.'.code
+            return -1
+        }
+        return -1
     }
 
     private fun extractWriteTarget(expression: ExpressionNode): WriteTarget? {

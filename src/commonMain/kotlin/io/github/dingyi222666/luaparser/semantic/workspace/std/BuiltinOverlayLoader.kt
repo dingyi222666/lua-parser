@@ -29,7 +29,6 @@ import io.github.dingyi222666.luaparser.semantic.types.model.Type
 import io.github.dingyi222666.luaparser.semantic.types.model.UnionType
 import io.github.dingyi222666.luaparser.semantic.types.model.UnknownType
 import io.github.dingyi222666.luaparser.semantic.types.model.VarargType
-import io.github.dingyi222666.luaparser.semantic.types.resolve.unionTypeOf
 import io.github.dingyi222666.luaparser.semantic.workspace.ModuleExportSurface
 import io.github.dingyi222666.luaparser.semantic.workspace.VirtualPath
 import io.github.dingyi222666.luaparser.semantic.workspace.WorkspacePublicFingerprint
@@ -60,8 +59,17 @@ object BuiltinOverlayLoader {
 
     // Compiled resource declarations have no workspace imports or classpath. Their complete
     // parse/facts/binding/export revision belongs to the resource catalog, shared by engines.
+    // Cold startup decodes the precompiled catalog in milliseconds with lazy per-file
+    // documentFacts / legacyModuleEnvironment / semanticFile materialization, falling back
+    // gracefully to canonical source compilation when the catalog resource is absent.
+    private val precompiledCatalog: BuiltinOverlayCatalogCodec.DecodedCatalog? by lazy {
+        BuiltinOverlayResourceAccess.readTextOrNull(PRECOMPILED_CATALOG_RESOURCE)
+            ?.takeIf(String::isNotBlank)
+            ?.let(BuiltinOverlayCatalogCodec::decodeCatalog)
+    }
+
     private val coreRevisions = LuaVersion.entries.associateWith { version ->
-        lazy { loadCore(version) { path, source -> declarationSnapshot(version, path, source) } }
+        lazy { decodePrecompiledCore(version) ?: compileCanonicalCore(version) }
     }
     private val completeRevisions = LuaVersion.entries.associateWith { version ->
         lazy {
@@ -74,6 +82,106 @@ object BuiltinOverlayLoader {
 
     internal fun compiledRevision(version: LuaVersion, includeFramework: Boolean): BuiltinOverlaySnapshot =
         (if (includeFramework) completeRevisions else coreRevisions).getValue(version).value
+
+    /**
+     * Canonical source-based compilation of a core builtin overlay (no Android framework index).
+     * Used by [BuiltinOverlayCatalogGenerator], freshness tests, and as fallback when the
+     * precompiled catalog resource is absent.
+     */
+    internal fun compileCanonicalCore(version: LuaVersion): BuiltinOverlaySnapshot =
+        compileFromSource(version, includeAndroidFramework = false) { path, source, resourcePath ->
+            declarationSnapshotWithBinder(version, path, source, resourcePath)
+        }
+
+    internal fun decodePrecompiledCore(version: LuaVersion): BuiltinOverlaySnapshot? {
+        val precompiled = precompiledCatalog?.overlayFor(version) ?: return null
+        return materializePrecompiledOverlay(version, precompiled)
+    }
+
+    private fun materializePrecompiledOverlay(
+        version: LuaVersion,
+        precompiled: BuiltinOverlayCatalogCodec.PrecompiledOverlay
+    ): BuiltinOverlaySnapshot {
+        val catalog = catalogFor(version)
+        val providerModules = linkedMapOf<VirtualPath, BuiltinOverlaySnapshot.ProviderModuleSnapshot>()
+        precompiled.providerModules.forEach { entry ->
+            val file = lazyBuiltinFileSnapshot(version, entry.path, entry.file) {
+                sourceForOverlayModule(catalog, entry.moduleName)
+            }
+            providerModules[entry.path] = BuiltinOverlaySnapshot.ProviderModuleSnapshot(
+                moduleName = entry.moduleName,
+                file = file
+            )
+        }
+        val globalsFile = lazyBuiltinFileSnapshot(version, precompiled.globals.path, precompiled.globals.file) {
+            globalsSource(catalog)
+        }
+        val globals = BuiltinOverlaySnapshot.GlobalsSnapshot(
+            path = precompiled.globals.path,
+            file = globalsFile,
+            globalNames = precompiled.globals.globalNames,
+            moduleFieldNames = precompiled.globals.moduleFieldNames,
+            metadataFingerprint = precompiled.globals.metadataFingerprint
+        )
+        return BuiltinOverlaySnapshot(
+            version = precompiled.version,
+            providerModules = providerModules,
+            globals = globals
+        )
+    }
+
+    private fun lazyBuiltinFileSnapshot(
+        version: LuaVersion,
+        path: VirtualPath,
+        data: BuiltinOverlayCatalogCodec.PrecompiledFileData,
+        sourceProvider: () -> String
+    ): WorkspaceSnapshot.FileSnapshot {
+        val sourceLazy = lazy(sourceProvider)
+        val parsedLazy = lazy {
+            LuaParser(version).parseWorkspaceSnippetWithDiagnostics(sourceLazy.value)
+        }
+        val factsLazy = lazy {
+            DocumentFactsCollector.collect(path, parsedLazy.value.chunk)
+        }
+        val envLazy = lazy {
+            LegacyModuleEnvironmentPass.analyze(path, factsLazy.value)
+        }
+        val semanticLazy = lazy {
+            val parsed = parsedLazy.value
+            val binder = SemanticPipeline().bindForGlobalFingerprint(
+                parsed.chunk,
+                BuiltinOverlaySnapshot.EMPTY.globals
+            )
+            val semantic = SemanticPipeline().analyzeSnapshot(
+                parsed.chunk,
+                SemanticWorkspaceContext(overlayGlobals = BuiltinOverlaySnapshot.EMPTY.globals),
+                checkDiagnostics = false,
+                preparedBinder = binder
+            )
+            WorkspaceSemanticFile(
+                path, sourceLazy.value, parsed.chunk, semantic.model, semantic, parsed.recoveryDiagnostics
+            )
+        }
+        return WorkspaceSnapshot.FileSnapshot.lazy(
+            cacheKey = data.cacheKey,
+            factsSignature = data.factsSignature,
+            moduleExportSurface = data.moduleExportSurface,
+            publicFingerprint = data.publicFingerprint,
+            documentFacts = factsLazy,
+            legacyModuleEnvironment = envLazy,
+            semanticFile = semanticLazy
+        )
+    }
+
+    private fun sourceForOverlayModule(catalog: Catalog, moduleName: String): String {
+        catalog.providerModuleResourcePaths[moduleName]?.let { resourcePath ->
+            return documentedModuleSource(moduleName, BuiltinOverlayResourceAccess.readText(resourcePath))
+        }
+        catalog.rawProviderModuleResources[moduleName]?.let { resource ->
+            return rawModuleSource(resource)
+        }
+        error("Unknown overlay module '$moduleName' for ${catalog.normalizedVersion}")
+    }
 
     /**
      * Optional bounded-parallel mapper for the per-module overlay compile. commonMain
@@ -104,41 +212,219 @@ object BuiltinOverlayLoader {
         includeAndroidFramework: Boolean,
         analyze: (VirtualPath, String) -> WorkspaceSnapshot.FileSnapshot
     ): BuiltinOverlaySnapshot {
+        val precompiled = precompiledCatalog?.overlayFor(version)
+        if (precompiled != null) {
+            return overlayAnalyzedOntoPrecompiled(version, includeAndroidFramework, precompiled, analyze)
+        }
+        return compileFromSource(version, includeAndroidFramework) { path, source, _ ->
+            val snapshot = analyze(path, source)
+            snapshot to snapshot.semanticFile?.snapshot?.binder
+        }
+    }
+
+    private fun overlayAnalyzedOntoPrecompiled(
+        version: LuaVersion,
+        includeAndroidFramework: Boolean,
+        precompiled: BuiltinOverlayCatalogCodec.PrecompiledOverlay,
+        analyze: (VirtualPath, String) -> WorkspaceSnapshot.FileSnapshot
+    ): BuiltinOverlaySnapshot {
         val catalog = catalogFor(version)
+        val precompiledByPath = precompiled.providerModules.associateBy { it.path }
+        val orderedInputs = overlayModuleInputs(catalog)
         val providerModules = linkedMapOf<VirtualPath, BuiltinOverlaySnapshot.ProviderModuleSnapshot>()
+        val changedProviderModuleTypes = linkedMapOf<String, ModuleType>()
+
+        orderedInputs.forEach { input ->
+            val analyzedSnapshot = analyze(input.path, input.source)
+            val baseSurface = precompiledByPath[input.path]?.file?.moduleExportSurface
+            val mergedSurface = if (baseSurface == null) {
+                analyzedSnapshot.moduleExportSurface
+            } else {
+                overlayAnalyzedModuleSurface(
+                    moduleName = input.moduleName,
+                    isRaw = input.raw,
+                    hasSyntheticSurface = input.hasSyntheticSurface,
+                    baseSurface = baseSurface,
+                    analyzedSurface = analyzedSnapshot.moduleExportSurface
+                )
+            }
+            if (mergedSurface != null && baseSurface != null && mergedSurface.moduleType != baseSurface.moduleType) {
+                changedProviderModuleTypes[input.moduleName] = mergedSurface.moduleType
+            }
+            providerModules[input.path] = BuiltinOverlaySnapshot.ProviderModuleSnapshot(
+                moduleName = input.moduleName,
+                file = analyzedSnapshot.copy(moduleExportSurface = mergedSurface)
+            )
+        }
+
+        catalog.androidFrameworkResources?.takeIf { includeAndroidFramework }?.let {
+            frameworkProviders.forEach { (path, provider) ->
+                providerModules[path] = provider
+            }
+        }
+
+        val globalsPath = overlayGlobalsPath(catalog.versionSegment)
+        val globalsSource = globalsSource(catalog)
+        val analyzedGlobalsSnapshot = analyze(globalsPath, globalsSource)
+        val baseGlobalsSurface = precompiled.globals.file.moduleExportSurface
+        val mergedGlobalsSurface = if (baseGlobalsSurface == null) {
+            analyzedGlobalsSnapshot.moduleExportSurface
+        } else {
+            overlayAnalyzedGlobalsSurface(
+                baseSurface = baseGlobalsSurface,
+                analyzedSurface = analyzedGlobalsSnapshot.moduleExportSurface,
+                changedProviderModuleTypes = changedProviderModuleTypes.filterKeys { it in catalog.globalNames }
+            )
+        }
+        val globalsFile = analyzedGlobalsSnapshot.copy(moduleExportSurface = mergedGlobalsSurface)
+        val globals = BuiltinOverlaySnapshot.GlobalsSnapshot(
+            path = globalsPath,
+            file = globalsFile,
+            globalNames = precompiled.globals.globalNames,
+            moduleFieldNames = precompiled.globals.moduleFieldNames,
+            metadataFingerprint = precompiled.globals.metadataFingerprint
+        )
+
+        return BuiltinOverlaySnapshot(
+            version = catalog.normalizedVersion,
+            providerModules = providerModules,
+            globals = globals
+        )
+    }
+
+    private fun overlayAnalyzedModuleSurface(
+        moduleName: String,
+        isRaw: Boolean,
+        hasSyntheticSurface: Boolean,
+        baseSurface: ModuleExportSurface,
+        analyzedSurface: ModuleExportSurface?
+    ): ModuleExportSurface {
+        if (analyzedSurface == null) {
+            val needsStrip = baseSurface.hasSeeAllFallback ||
+                baseSurface.moduleEnvironmentMode != null ||
+                baseSurface.members.any { it.range != null }
+            if (!needsStrip) return baseSurface
+            return baseSurface.copy(
+                hasSeeAllFallback = false,
+                moduleEnvironmentMode = null,
+                members = baseSurface.members.map { if (it.range == null) it else it.copy(range = null) }
+            )
+        }
+        val analyzedRanges = analyzedSurface.members.associateBy { it.exportPath }
+        val membersByPath = linkedMapOf<List<String>, ModuleExportSurface.MemberExport>()
+        baseSurface.members.forEach { member ->
+            membersByPath[member.exportPath] = member.copy(range = analyzedRanges[member.exportPath]?.range)
+        }
+        if (!isRaw || !hasSyntheticSurface) {
+            analyzedSurface.members.forEach { member ->
+                membersByPath.putIfAbsentCompat(member.exportPath, member)
+            }
+        }
+        val sortedMembers = if (isRaw && hasSyntheticSurface) {
+            membersByPath.values.sortedWith(
+                compareBy<ModuleExportSurface.MemberExport>(
+                    { if (it.kind == SymbolKind.FIELD) 0 else 1 },
+                    { it.exportPath.joinToString(".") }
+                )
+            )
+        } else {
+            membersByPath.values.sortedWith(
+                compareBy<ModuleExportSurface.MemberExport>(
+                    { symbolKindOrder(it.kind) },
+                    { it.exportPath.joinToString(".") }
+                )
+            )
+        }
+        return surfaceFromMembers(moduleName, sortedMembers, analyzedSurface)
+    }
+
+    private fun overlayAnalyzedGlobalsSurface(
+        baseSurface: ModuleExportSurface,
+        analyzedSurface: ModuleExportSurface?,
+        changedProviderModuleTypes: Map<String, ModuleType>
+    ): ModuleExportSurface {
+        if (analyzedSurface == null && changedProviderModuleTypes.isEmpty()) {
+            return baseSurface
+        }
+        val membersByPath = linkedMapOf<List<String>, ModuleExportSurface.MemberExport>()
+        baseSurface.members.forEach { member ->
+            membersByPath[member.exportPath] = member
+        }
+        analyzedSurface?.members.orEmpty().forEach { member ->
+            membersByPath.putIfAbsentCompat(member.exportPath, member.copy(range = null))
+        }
+        changedProviderModuleTypes.forEach { (name, module) ->
+            if (name != "import") {
+                val path = listOf(name)
+                if (membersByPath[path]?.type !is CallableType) {
+                    membersByPath[path] = ModuleExportSurface.MemberExport(name, path, SymbolKind.FIELD, module, null)
+                }
+            }
+        }
+        val sortedMembers = membersByPath.values.sortedWith(
+            compareBy<ModuleExportSurface.MemberExport>(
+                { symbolKindOrder(it.kind) },
+                { it.exportPath.joinToString(".") }
+            )
+        )
+        return surfaceFromMembers("_G", sortedMembers, analyzedSurface)
+    }
+
+    private fun overlayModuleInputs(catalog: Catalog): List<OverlayModuleInput> {
         val documentedInputs = catalog.providerModuleResourcePaths.map { (moduleName, resourcePath) ->
             val path = overlayModulePath(catalog.versionSegment, moduleName)
             val resourceText = BuiltinOverlayResourceAccess.readText(resourcePath)
             val source = documentedModuleSource(moduleName, resourceText)
-            OverlayModuleInput(moduleName, path, resourceText, source, raw = false)
+            OverlayModuleInput(moduleName, path, resourcePath, resourceText, source, raw = false)
         }
         val rawInputs = catalog.rawProviderModuleResources.map { (moduleName, resource) ->
             val path = overlayModulePath(catalog.versionSegment, moduleName)
             val source = rawModuleSource(resource)
-            OverlayModuleInput(moduleName, path, resourceText = null, source, raw = true,
-                syntheticSurface = resource.surface?.value)
+            OverlayModuleInput(
+                moduleName = moduleName,
+                path = path,
+                resourcePath = resource.resourcePath,
+                resourceText = null,
+                source = source,
+                raw = true,
+                syntheticSurfaceLazy = resource.surface
+            )
         }
-        val orderedInputs = documentedInputs + rawInputs
+        return documentedInputs + rawInputs
+    }
+
+    private fun compileFromSource(
+        version: LuaVersion,
+        includeAndroidFramework: Boolean,
+        analyze: (VirtualPath, String, String?) -> Pair<WorkspaceSnapshot.FileSnapshot, io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult?>
+    ): BuiltinOverlaySnapshot {
+        val catalog = catalogFor(version)
+        val providerModules = linkedMapOf<VirtualPath, BuiltinOverlaySnapshot.ProviderModuleSnapshot>()
+        val orderedInputs = overlayModuleInputs(catalog)
         fun computeModule(index: Int): BuiltinOverlaySnapshot.ProviderModuleSnapshot {
             val input = orderedInputs[index]
-            val snapshot = analyze(input.path, input.source)
+            val (snapshot, binder) = analyze(input.path, input.source, input.resourcePath)
             val file = if (input.raw) {
-                snapshot.copy(
-                    moduleExportSurface = mergeRawModuleSurface(
+                snapshot.withModuleExportSurface(
+                    mergeRawModuleSurface(
+                        version = version,
                         moduleName = input.moduleName,
+                        resourcePath = input.resourcePath,
                         resourceText = input.source,
                         analyzedSurface = snapshot.moduleExportSurface,
-                        syntheticSurface = input.syntheticSurface,
-                        preparedBinder = snapshot.semanticFile?.snapshot?.binder
+                        syntheticSurface = input.syntheticSurfaceLazy?.value,
+                        preparedBinder = binder
                     )
                 )
             } else {
-                snapshot.copy(
-                    moduleExportSurface = documentedModuleSurface(
+                snapshot.withModuleExportSurface(
+                    documentedModuleSurface(
+                        version = version,
                         moduleName = input.moduleName,
+                        resourcePath = input.resourcePath,
                         resourceText = input.resourceText ?: "",
                         analyzedSurface = snapshot.moduleExportSurface,
-                        preparedBinder = snapshot.semanticFile?.snapshot?.binder
+                        preparedBinder = binder
                     )
                 )
             }
@@ -151,11 +437,21 @@ object BuiltinOverlayLoader {
         // per-module snapshot, so a wired pool starts it here, overlapping it with the
         // parallel module compile; the memoized default below keeps the exact previous
         // sequential order (analyze after the loop) when no pool is wired.
-        var deferredGlobalsFile: WorkspaceSnapshot.FileSnapshot? = null
+        var deferredGlobalsResult: Pair<WorkspaceSnapshot.FileSnapshot, io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult?>? = null
+        val globalsBinderRef = arrayOfNulls<io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult>(1)
         val globalsFileJoin: () -> WorkspaceSnapshot.FileSnapshot =
             parallelGlobalsAnalyze
-                ?.invoke { analyze(globalsPath, globalsSource) }
-                ?: { deferredGlobalsFile ?: analyze(globalsPath, globalsSource).also { deferredGlobalsFile = it } }
+                ?.invoke {
+                    val (snap, binder) = analyze(globalsPath, globalsSource, null)
+                    globalsBinderRef[0] = binder
+                    snap
+                }
+                ?: {
+                    val result = deferredGlobalsResult
+                        ?: analyze(globalsPath, globalsSource, null).also { deferredGlobalsResult = it }
+                    globalsBinderRef[0] = result.second
+                    result.first
+                }
         val compiled = parallelOverlayCompile
             ?.invoke(orderedInputs.size, ::computeModule)
             ?: orderedInputs.indices.map(::computeModule)
@@ -172,12 +468,13 @@ object BuiltinOverlayLoader {
         // recompute, so it stays on the caller thread after the loop.
         val providerModuleTypes = documentedGlobalProviderModuleTypes(providerModules)
         val globalsFile = globalsFileJoin().let { snapshot ->
-            snapshot.copy(
-                moduleExportSurface = documentedGlobalsSurface(
+            snapshot.withModuleExportSurface(
+                documentedGlobalsSurface(
+                    version = version,
                     resourceText = globalsSource,
                     analyzedSurface = snapshot.moduleExportSurface,
                     providerModuleTypes = providerModuleTypes.filterKeys { it in catalog.globalNames },
-                    preparedBinder = snapshot.semanticFile?.snapshot?.binder
+                    preparedBinder = globalsBinderRef[0]
                 )
             )
         }
@@ -195,29 +492,40 @@ object BuiltinOverlayLoader {
         )
     }
 
+    private fun declarationSnapshotWithBinder(
+        version: LuaVersion,
+        path: VirtualPath,
+        source: String,
+        resourcePath: String? = null
+    ): Pair<WorkspaceSnapshot.FileSnapshot, io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult> {
+        val declaration = declarationBindingFor(version, resourcePath, source)
+        val parsed = declaration.parsed
+        val facts = DocumentFactsCollector.collect(path, parsed.chunk)
+        val environment = LegacyModuleEnvironmentPass.analyze(path, facts)
+        val surface = ModuleExportCollector.collect(parsed.chunk, facts, environment)
+        val semanticLazy = lazy {
+            val semantic = declaration.semantic
+            WorkspaceSemanticFile(
+                path, source, parsed.chunk, semantic.model, semantic, parsed.recoveryDiagnostics
+            )
+        }
+        val snapshot = WorkspaceSnapshot.FileSnapshot.lazy(
+            cacheKey = workspaceFingerprintHash(source),
+            factsSignature = null,
+            moduleExportSurface = surface,
+            publicFingerprint = WorkspacePublicFingerprint.from(facts, surface),
+            documentFacts = lazyOf(facts),
+            legacyModuleEnvironment = lazyOf(environment),
+            semanticFile = semanticLazy
+        )
+        return snapshot to declaration.binder
+    }
+
     /**
      * Standalone globals are derived purely from compiled-in overlay resources, but they sit in
      * default-argument position on [SemanticWorkspaceContext] and [BinderPass], so a naive
      * implementation rebuilt the whole catalog on every context/evaluator construction.
      */
-
-    private fun declarationSnapshot(version: LuaVersion, path: VirtualPath, source: String): WorkspaceSnapshot.FileSnapshot {
-        val declaration = if (version == LuaVersion.ANDROLUA_5_3) declarationBinding(source)
-            else bindDeclaration(source, version)
-        val parsed = declaration.parsed
-        val semantic = declaration.semantic
-        val facts = DocumentFactsCollector.collect(path, parsed.chunk)
-        val environment = LegacyModuleEnvironmentPass.analyze(path, facts)
-        val surface = ModuleExportCollector.collect(parsed.chunk, facts, environment)
-        return WorkspaceSnapshot.FileSnapshot(
-            cacheKey = workspaceFingerprintHash(source), documentFacts = facts,
-            legacyModuleEnvironment = environment, moduleExportSurface = surface,
-            publicFingerprint = WorkspacePublicFingerprint.from(facts, surface),
-            semanticFile = WorkspaceSemanticFile(path, source, parsed.chunk, semantic.model,
-                semantic, parsed.recoveryDiagnostics)
-        )
-    }
-
     fun standaloneGlobals(version: LuaVersion = LuaVersion.LUA_5_3): BuiltinOverlaySnapshot.GlobalsSnapshot {
         return compiledRevision(version, includeFramework = false).globals
     }
@@ -237,19 +545,29 @@ object BuiltinOverlayLoader {
     }
 
     private fun mergeRawModuleSurface(
+        version: LuaVersion,
         moduleName: String,
+        resourcePath: String?,
         resourceText: String,
         analyzedSurface: ModuleExportSurface?,
         syntheticSurface: ModuleExportSurface?,
         preparedBinder: io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult? = null
     ): ModuleExportSurface {
-        val documentedSurface = documentedModuleSurface(moduleName, resourceText, analyzedSurface, preparedBinder)
+        val (members, documentedPaths) = documentedModuleMembersWithPaths(
+            version = version,
+            moduleName = moduleName,
+            resourcePath = resourcePath,
+            resourceText = resourceText,
+            analyzedSurface = analyzedSurface,
+            preparedBinder = preparedBinder
+        )
+        val documentedSurface = surfaceFromMembers(moduleName, members, analyzedSurface)
         return when (syntheticSurface) {
             null -> documentedSurface
             else -> mergeSyntheticSurface(
                 documentedSurface = documentedSurface,
                 syntheticSurface = syntheticSurface,
-                documentedMemberPaths = documentedMemberPaths(moduleName, resourceText)
+                documentedMemberPaths = documentedPaths
             )
         }
     }
@@ -261,6 +579,7 @@ object BuiltinOverlayLoader {
     }.joinToString("\n\n")
 
     private fun documentedGlobalsSurface(
+        version: LuaVersion,
         resourceText: String,
         analyzedSurface: ModuleExportSurface?,
         providerModuleTypes: Map<String, ModuleType?>,
@@ -268,7 +587,7 @@ object BuiltinOverlayLoader {
     ): ModuleExportSurface {
         return surfaceFromMembers(
             moduleName = "_G",
-            members = documentedGlobalMembers(resourceText, analyzedSurface, providerModuleTypes, preparedBinder),
+            members = documentedGlobalMembers(version, resourceText, analyzedSurface, providerModuleTypes, preparedBinder),
             analyzedSurface = analyzedSurface
         )
     }
@@ -285,14 +604,23 @@ object BuiltinOverlayLoader {
     }
 
     private fun documentedModuleSurface(
+        version: LuaVersion,
         moduleName: String,
+        resourcePath: String?,
         resourceText: String,
         analyzedSurface: ModuleExportSurface?,
         preparedBinder: io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult? = null
     ): ModuleExportSurface {
         return surfaceFromMembers(
             moduleName = moduleName,
-            members = documentedModuleMembers(moduleName, resourceText, analyzedSurface, preparedBinder),
+            members = documentedModuleMembersWithPaths(
+                version = version,
+                moduleName = moduleName,
+                resourcePath = resourcePath,
+                resourceText = resourceText,
+                analyzedSurface = analyzedSurface,
+                preparedBinder = preparedBinder
+            ).first,
             analyzedSurface = analyzedSurface
         )
     }
@@ -378,15 +706,16 @@ object BuiltinOverlayLoader {
     }
 
     private fun documentedGlobalMembers(
+        version: LuaVersion,
         resourceText: String,
         analyzedSurface: ModuleExportSurface?,
         providerModuleTypes: Map<String, ModuleType?>,
         preparedBinder: io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult?
     ): List<ModuleExportSurface.MemberExport> {
-        val binder = preparedBinder ?: declarationBinding(resourceText).binder
+        val binder = preparedBinder ?: declarationBindingFor(version, null, resourceText).binder
         val analyzedByPath = analyzedSurface?.members.orEmpty().associateBy { it.exportPath }
         val membersByPath = linkedMapOf<List<String>, StandardMemberDescriptor>()
-        val documentedClassTypes = documentedClassTypes(resourceText, binder)
+        val documentedClassTypes = documentedClassTypes(version, null, resourceText, binder)
         val evaluator = declarationEvaluator(binder)
         binder.declarationIndex.declarations.forEach { declaration ->
             if (declaration.origin != io.github.dingyi222666.luaparser.semantic.binder.DeclarationOrigin.AST ||
@@ -556,17 +885,19 @@ object BuiltinOverlayLoader {
     private fun declarationEvaluator(binder: io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult) =
         ExpressionTypeEvaluator(binder, SemanticWorkspaceContext(overlayGlobals = BuiltinOverlaySnapshot.EMPTY.globals))
 
-    private fun documentedModuleMembers(
+    private fun documentedModuleMembersWithPaths(
+        version: LuaVersion,
         moduleName: String,
+        resourcePath: String?,
         resourceText: String,
         analyzedSurface: ModuleExportSurface?,
         preparedBinder: io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult? = null
-    ): List<ModuleExportSurface.MemberExport> {
+    ): Pair<List<ModuleExportSurface.MemberExport>, Set<List<String>>> {
         val aliases = dottedModuleNameAliases(moduleName)
-        val binder = preparedBinder ?: declarationBinding(resourceText).binder
+        val binder = preparedBinder ?: declarationBindingFor(version, resourcePath, resourceText).binder
         val members = linkedMapOf<List<String>, ModuleExportSurface.MemberExport>()
         val ranges = analyzedSurface?.members.orEmpty().associateBy { it.exportPath }
-        val classes = documentedClassTypes(resourceText, binder)
+        val classes = documentedClassTypes(version, resourcePath, resourceText, binder)
         aliases.forEach { alias ->
             val cls = classes[alias] ?: return@forEach
             cls.getAllFields().forEach { (name, type) ->
@@ -593,11 +924,15 @@ object BuiltinOverlayLoader {
             members[path] = ModuleExportSurface.MemberExport(declaration.name, path, kind,
                 hydrateDocumentedType(type, classes), ranges[path]?.range)
         }
+        // Capture the documented-only member paths before merging analyzedSurface extras so
+        // mergeRawModuleSurface never has to recompute documentedModuleMembers a second time.
+        val documentedPaths = members.keys.toCollection(linkedSetOf())
         analyzedSurface?.members.orEmpty().forEach { member ->
             members.putIfAbsentCompat(member.exportPath,
                 member.copy(type = hydrateDocumentedType(member.type, classes)))
         }
-        return members.values.sortedWith(compareBy({ symbolKindOrder(it.kind) }, { it.exportPath.joinToString(".") }))
+        val sorted = members.values.sortedWith(compareBy({ symbolKindOrder(it.kind) }, { it.exportPath.joinToString(".") }))
+        return sorted to documentedPaths
     }
 
     private fun expressionName(expression: io.github.dingyi222666.luaparser.parser.ast.node.ExpressionNode): String? =
@@ -607,56 +942,95 @@ object BuiltinOverlayLoader {
             else -> null
         }
 
-    private fun documentedMemberPaths(moduleName: String, resourceText: String): Set<List<String>> =
-        documentedModuleMembers(moduleName, resourceText, null).mapTo(linkedSetOf()) { it.exportPath }
-
     private data class DeclarationBinding(
         val parsed: io.github.dingyi222666.luaparser.parser.LuaParseResult,
-        val semantic: io.github.dingyi222666.luaparser.semantic.SemanticPipelineSnapshot
+        val binder: io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult
     ) {
         val chunk get() = parsed.chunk
-        val binder get() = semantic.binder
         val classes by lazy { resolvedClassTypes(binder) }
+        val semantic by lazy {
+            SemanticPipeline().analyzeSnapshot(
+                parsed.chunk,
+                SemanticWorkspaceContext(overlayGlobals = BuiltinOverlaySnapshot.EMPTY.globals),
+                checkDiagnostics = false,
+                preparedBinder = binder
+            )
+        }
     }
 
     private fun bindDeclaration(source: String, version: LuaVersion = LuaVersion.ANDROLUA_5_3): DeclarationBinding {
         val parsed = LuaParser(version).parseWorkspaceSnippetWithDiagnostics(source)
-        val semantic = SemanticPipeline().analyzeSnapshot(parsed.chunk,
-            SemanticWorkspaceContext(overlayGlobals = BuiltinOverlaySnapshot.EMPTY.globals),
-            checkDiagnostics = false)
-        return DeclarationBinding(parsed, semantic)
+        val binder = SemanticPipeline().bindForGlobalFingerprint(
+            parsed.chunk,
+            BuiltinOverlaySnapshot.EMPTY.globals
+        )
+        return DeclarationBinding(parsed, binder)
     }
 
-    // Resource-owned AST/binding inputs are immutable and context-free. Signature extraction
-    // and class/member hydration consume the same binding instead of attaching comments twice.
-    private val resourceBindings by lazy {
-        val paths = androidLuaDeclarationResources.map { ANDROLUA_RESOURCE_ROOT + it + ".lua" } +
-            listOf(ANDROLUA_RESOURCE_ROOT + "import.lua", ANDROLUA_LUAJAVA_RESOURCE) +
-            lua53ProviderModuleResourcePaths().values + lua54Catalog().providerModuleResourcePaths.values
-        paths.distinct().associate { resource ->
-            val source = BuiltinOverlayResourceAccess.readText(resource).trim()
-            source to lazy { bindDeclaration(source) }
+    // Resource-owned AST/binding inputs are immutable and context-free. Keyed by (version,
+    // resourcePath) instead of full trimmed source text, and stdlib modules are bound with
+    // documentedModuleSource so `\n\nreturn $moduleName` never misses the cache.
+    private val resourceBindings: Map<Pair<LuaVersion, String>, Lazy<DeclarationBinding>> by lazy {
+        val entries = linkedMapOf<Pair<LuaVersion, String>, Lazy<DeclarationBinding>>()
+        fun register(version: LuaVersion, resourcePath: String, sourceProvider: () -> String) {
+            entries.putIfAbsentCompat(version to resourcePath, lazy { bindDeclaration(sourceProvider(), version) })
         }
+        lua53ProviderModuleResourcePaths().forEach { (moduleName, resourcePath) ->
+            register(LuaVersion.LUA_5_3, resourcePath) {
+                documentedModuleSource(moduleName, BuiltinOverlayResourceAccess.readText(resourcePath))
+            }
+            register(LuaVersion.ANDROLUA_5_3, resourcePath) {
+                documentedModuleSource(moduleName, BuiltinOverlayResourceAccess.readText(resourcePath))
+            }
+        }
+        register(LuaVersion.ANDROLUA_5_3, "/io/github/dingyi222666/luaparser/semantic/workspace/std/lua53/bit32.lua") {
+            documentedModuleSource(
+                "bit32",
+                BuiltinOverlayResourceAccess.readText("/io/github/dingyi222666/luaparser/semantic/workspace/std/lua53/bit32.lua")
+            )
+        }
+        lua54Catalog().providerModuleResourcePaths.forEach { (moduleName, resourcePath) ->
+            register(LuaVersion.LUA_5_4, resourcePath) {
+                documentedModuleSource(moduleName, BuiltinOverlayResourceAccess.readText(resourcePath))
+            }
+        }
+        val androluaRawPaths = androidLuaDeclarationResources.map { ANDROLUA_RESOURCE_ROOT + it + ".lua" } +
+            listOf(ANDROLUA_RESOURCE_ROOT + "import.lua", ANDROLUA_LUAJAVA_RESOURCE)
+        androluaRawPaths.distinct().forEach { resourcePath ->
+            register(LuaVersion.ANDROLUA_5_3, resourcePath) {
+                BuiltinOverlayResourceAccess.readText(resourcePath).trim()
+            }
+        }
+        entries
     }
 
     private class OverlayModuleInput(
         val moduleName: String,
         val path: VirtualPath,
+        val resourcePath: String,
         val resourceText: String?,
         val source: String,
         val raw: Boolean,
-        val syntheticSurface: ModuleExportSurface? = null
-    )
+        val syntheticSurfaceLazy: Lazy<ModuleExportSurface>? = null
+    ) {
+        val hasSyntheticSurface: Boolean get() = syntheticSurfaceLazy != null
+    }
 
-    private fun declarationBinding(source: String): DeclarationBinding =
-        resourceBindings[source.trim()]?.value ?: bindDeclaration(source)
+    private fun declarationBindingFor(
+        version: LuaVersion,
+        resourcePath: String?,
+        source: String
+    ): DeclarationBinding =
+        resourcePath?.let { resourceBindings[version to it]?.value } ?: bindDeclaration(source, version)
 
     private fun documentedClassTypes(
+        version: LuaVersion,
+        resourcePath: String?,
         resourceText: String,
         preparedBinder: io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult? = null
     ): Map<String, ClassType> {
         if (!resourceText.contains("@class ")) return emptyMap()
-        if (preparedBinder == null) return declarationBinding(resourceText).classes
+        if (preparedBinder == null) return declarationBindingFor(version, resourcePath, resourceText).classes
         return resolvedClassTypes(preparedBinder)
     }
 
@@ -799,8 +1173,7 @@ object BuiltinOverlayLoader {
 
     private fun androlua53Catalog(): Catalog {
         val lua53 = lua53Catalog()
-        val luajavaSurface = androluaLuaJavaSurface()
-        val androluaModules = androlua53RawProviderModuleResources(luajavaSurface.moduleType)
+        val androluaModules = androlua53RawProviderModuleResources()
         return lua53.copy(
             normalizedVersion = LuaVersion.ANDROLUA_5_3,
             versionSegment = "androlua5.3",
@@ -815,7 +1188,7 @@ object BuiltinOverlayLoader {
             rawProviderModuleResources = linkedMapOf(
                 "luajava" to RawProviderModuleResource(
                     resourcePath = ANDROLUA_LUAJAVA_RESOURCE,
-                    surface = lazy { luajavaSurface }
+                    surface = lazy { androluaLuaJavaSurface() }
                 )
             ).also { it.putAll(androluaModules) },
             androidFrameworkResources = AndroidFrameworkResources(
@@ -841,6 +1214,7 @@ object BuiltinOverlayLoader {
                 "thread",
                 "task",
                 "timer",
+                "ticker",
                 "loadbitmap",
                 "loadlayout",
                 "loadmenu",
@@ -863,6 +1237,7 @@ object BuiltinOverlayLoader {
                     "imported",
                     "ids",
                     "luadir",
+                    "package",
                     "bindClass",
                     "new",
                     "newInstance",
@@ -871,6 +1246,8 @@ object BuiltinOverlayLoader {
                     "newArray",
                     "createArray",
                     "astable",
+                    "coding",
+                    "clear",
                     "tostring",
                     "instanceof",
                     "getContext",
@@ -888,9 +1265,12 @@ object BuiltinOverlayLoader {
     }
 
     // These are resource registrations, not a second table of hand-written members.
-    private fun androlua53RawProviderModuleResources(luajavaModuleType: ModuleType): Map<String, RawProviderModuleResource> {
+    private fun androlua53RawProviderModuleResources(): Map<String, RawProviderModuleResource> {
         val modules = linkedMapOf(
-            "import" to androidLuaResource("import.lua", androluaImportSurface(luajavaModuleType))
+            "import" to RawProviderModuleResource(
+                resourcePath = ANDROLUA_RESOURCE_ROOT + "import.lua",
+                surface = lazy { androluaImportSurface(androluaLuaJavaSurface().moduleType) }
+            )
         )
         androidLuaDeclarationResources.forEach { relative ->
             val name = if (relative.startsWith("modules/socket/")) relative.removePrefix("modules/").replace('/', '.')
@@ -906,13 +1286,13 @@ object BuiltinOverlayLoader {
 
     private val androidLuaDeclarationResources = listOf(
         "loadlayout", "loadbitmap", "loadmenu", "modules/autotheme", "modules/base64",
-        "modules/bin", "modules/bmob", "modules/check", "modules/console", "modules/ftp",
+        "modules/bin", "modules/bmob", "modules/check", "modules/cjson", "modules/console", "modules/ftp",
         "modules/hex", "modules/http", "modules/json", "modules/logcat", "modules/ltn12",
         "modules/mbox", "modules/mime", "modules/options", "modules/permission", "modules/smtp",
         "modules/socket", "modules/socket/headers", "modules/socket/tp", "modules/socket/url",
         "modules/su", "modules/test", "modules/xml", "helpers/AndLua", "helpers/Dialog",
         "helpers/ThomeLua", "helpers/file", "helpers/loadlayout2", "helpers/loadlayout3",
-        "helpers/toast", "helpers/xml2table", "helpers/bin", "helpers/bmob"
+        "helpers/toast", "helpers/xml2table"
     )
 
     private val declarationSurfaces by lazy {
@@ -929,7 +1309,11 @@ object BuiltinOverlayLoader {
 
     /** Run the complete declaration source through the canonical comment/binder/type pipeline. */
     private fun compileDeclarationSurface(moduleName: String, resource: String): ModuleExportSurface {
-        val declaration = declarationBinding(BuiltinOverlayResourceAccess.readText(resource))
+        val declaration = declarationBindingFor(
+            LuaVersion.ANDROLUA_5_3,
+            resource,
+            BuiltinOverlayResourceAccess.readText(resource)
+        )
         val chunk = declaration.chunk
         val binder = declaration.binder
         val context = SemanticWorkspaceContext(overlayGlobals = BuiltinOverlaySnapshot.EMPTY.globals)
@@ -996,14 +1380,6 @@ object BuiltinOverlayLoader {
     private fun androluaEnvImportFunctionType(): FunctionType =
         declarationSurface("import", ANDROLUA_RESOURCE_ROOT + "import.lua")
             .moduleType.fields.getValue("__call") as FunctionType
-
-    private fun androidLuaResource(
-        relativePath: String,
-        surface: ModuleExportSurface
-    ): RawProviderModuleResource = RawProviderModuleResource(
-        resourcePath = ANDROLUA_RESOURCE_ROOT + relativePath,
-        surface = lazy { surface }
-    )
 
     private fun androidFrameworkProviderModules(
         resources: AndroidFrameworkResources
@@ -1259,20 +1635,8 @@ object BuiltinOverlayLoader {
         )
     }
 
-    private fun androidFrameworkClassModuleMembers(moduleType: ModuleType): List<ModuleExportSurface.MemberExport> {
-        return moduleMembers(moduleType) + (moduleType.fields["__class"] as? JavaInstanceType)
-            ?.allInstanceMembers()
-            .orEmpty()
-            .map { (name, member) ->
-                ModuleExportSurface.MemberExport(
-                    name = name,
-                    exportPath = listOf("__class", name),
-                    kind = SymbolKind.METHOD,
-                    type = member.valueType,
-                    range = null
-                )
-            }
-    }
+    private fun androidFrameworkClassModuleMembers(moduleType: ModuleType): List<ModuleExportSurface.MemberExport> =
+        moduleMembers(moduleType)
 
     private fun moduleMembers(moduleType: ModuleType): List<ModuleExportSurface.MemberExport> {
         return buildList {
@@ -1469,6 +1833,9 @@ object BuiltinOverlayLoader {
         val binaryName: String
     )
 
+    internal const val PRECOMPILED_CATALOG_RESOURCE =
+        "/io/github/dingyi222666/luaparser/semantic/workspace/std/precompiled-catalog.b64"
+
     private const val ANDROLUA_RESOURCE_ROOT =
         "/io/github/dingyi222666/luaparser/semantic/workspace/androidlua/androlua5.3/"
 
@@ -1479,7 +1846,6 @@ object BuiltinOverlayLoader {
     private const val ANDROID_FRAMEWORK_MANIFEST_RESOURCE =
         "/io/github/dingyi222666/luaparser/semantic/workspace/android-framework/manifest.index"
     private const val ANDROID_FRAMEWORK_SUPPORTING_PACKAGE = "android.supporting"
-    private val ANDROID_FRAMEWORK_UNMODELED_SUPER_TYPES = setOf("JavaObject", "any")
     /**
      * Simple module names owned by Android-Lua overlay helpers/managed modules.
      * Framework class providers must not claim these simple aliases, or require("Dialog")
@@ -1494,6 +1860,7 @@ object BuiltinOverlayLoader {
         "bin",
         "bmob",
         "check",
+        "cjson",
         "console",
         "file",
         "ftp",

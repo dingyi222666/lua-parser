@@ -342,9 +342,21 @@ class TypeSubstitutor {
     }
 
     private fun String.referencesTypeParameterName(name: String): Boolean {
-        val escaped = Regex.escape(name)
-        return Regex("(?<![A-Za-z0-9_${'$'}])$escaped(?![A-Za-z0-9_${'$'}])").containsMatchIn(this)
+        if (name.isEmpty() || name.length > this.length) return false
+        var startIndex = 0
+        while (true) {
+            val idx = indexOf(name, startIndex)
+            if (idx < 0) return false
+            val beforeOk = idx == 0 || !isJavaTypeIdentChar(this[idx - 1])
+            val end = idx + name.length
+            val afterOk = end == this.length || !isJavaTypeIdentChar(this[end])
+            if (beforeOk && afterOk) return true
+            startIndex = idx + 1
+        }
     }
+
+    private fun isJavaTypeIdentChar(c: Char): Boolean =
+        c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '_' || c == '$'
 
     private fun Map<String, Type>.maskedBy(
         typeParameters: List<TypeParameterType>,

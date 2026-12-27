@@ -39,27 +39,36 @@ class TypeResolutionContext private constructor(
         return TypeResolutionContext(graph, startScopeId, overlayDeclarations + declarations)
     }
 
-    fun resolveTypeParameter(name: String): BinderDeclaration? =
-        visibleDeclarationsForResolution().firstOrNull { it.name == name && it.kind == DeclarationKind.TYPE_PARAMETER }
-
-    fun resolveNamedType(name: String): BinderDeclaration? =
-        visibleDeclarationsForResolution().firstOrNull {
-            it.name == name && (it.kind == DeclarationKind.CLASS || it.kind == DeclarationKind.TYPE_ALIAS)
+    fun resolveTypeParameter(name: String): BinderDeclaration? {
+        for (i in overlayDeclarations.lastIndex downTo 0) {
+            val decl = overlayDeclarations[i]
+            if (decl.name == name && decl.kind == DeclarationKind.TYPE_PARAMETER) return decl
         }
+        var scopeId: TypeScopeId? = startScopeId
+        while (scopeId != null) {
+            graph.resolveTypeParameterInScope(scopeId, name)?.let { return it }
+            scopeId = graph.getParent(scopeId)?.id
+        }
+        return null
+    }
+
+    fun resolveNamedType(name: String): BinderDeclaration? {
+        for (i in overlayDeclarations.lastIndex downTo 0) {
+            val decl = overlayDeclarations[i]
+            if (decl.name == name && (decl.kind == DeclarationKind.CLASS || decl.kind == DeclarationKind.TYPE_ALIAS)) {
+                return decl
+            }
+        }
+        var scopeId: TypeScopeId? = startScopeId
+        while (scopeId != null) {
+            graph.resolveNamedTypeInScope(scopeId, name)?.let { return it }
+            scopeId = graph.getParent(scopeId)?.id
+        }
+        return null
+    }
 
     fun resolveTypeReference(name: String): BinderDeclaration? =
         resolveTypeParameter(name) ?: resolveNamedType(name)
-
-    private fun visibleDeclarationsForResolution(): List<BinderDeclaration> {
-        val result = mutableListOf<BinderDeclaration>()
-        result += overlayDeclarations.asReversed()
-        var scopeId: TypeScopeId? = startScopeId
-        while (scopeId != null) {
-            result += graph.getDeclarations(scopeId).asReversed()
-            scopeId = graph.getParent(scopeId)?.id
-        }
-        return result
-    }
 
     companion object {
         fun forLexicalScope(scopeId: ScopeId, binder: BinderPassResult): TypeResolutionContext {

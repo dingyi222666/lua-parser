@@ -29,6 +29,22 @@ local AndroidMenuItem = {}
 ---@java-class android.graphics.Bitmap
 local Bitmap = {}
 
+---@class LuaAsyncTask: JavaObject
+---@java-class com.androlua.LuaAsyncTask
+local LuaAsyncTask = {}
+
+---@class LuaThread: JavaObject
+---@java-class com.androlua.LuaThread
+local LuaThread = {}
+
+---@class LuaTimer: JavaObject
+---@java-class com.androlua.LuaTimer
+local LuaTimer = {}
+
+---@class Ticker: JavaObject
+---@java-class com.androlua.Ticker
+local Ticker = {}
+
 ---@class LuaLayoutIds: table<string, integer|AndroidView>
 ---@field [string] AndroidView|integer
 
@@ -164,18 +180,23 @@ function printstack() end
 function getids() end
 
 ---@param src string|function
----@return JavaObject
+---@return LuaThread
 function thread(src, ...) end
 
 ---@param src string|function
----@return JavaObject
+---@return LuaAsyncTask
 function task(src, ...) end
 
 ---@param callback string|function
 ---@param delay integer
 ---@param period? integer
----@return JavaObject
+---@return LuaTimer
 function timer(callback, delay, period, ...) end
+
+---@param callback string|function
+---@param period? integer
+---@return Ticker
+function ticker(callback, period, ...) end
 
 ---@param path string
 ---@return Bitmap

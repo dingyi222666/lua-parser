@@ -1,5 +1,92 @@
 # Android Performance Verification
 
+## 2026-12-27 Update (Architecture & Verified Benchmarks)
+
+### Architectural Improvements
+
+- **Precompiled builtin overlay catalog (`BuiltinOverlayCatalogCodec`, `precompiled-catalog.b64`)**:
+  eliminates cold-start Lua stdlib/AndroLua source parsing (`builtins = 0.0 ms` in JVM workspace
+  builds across JVM, JS, Native, and Android).
+- **Lazy random-access pure-Kotlin `DexFile` (`DexFile.open`, `DexLibraryMounter`)**:
+  O(T + C) upfront index with zero upfront string/class-data decoding, lock-free-read bounded
+  caches, lightweight shell inner-class modules, and on-demand member reference hydration on large
+  DEX catalogs (`android.dex`, `classes.dex`) matching `JvmReflectionTypeAdapter`'s shell model
+  while keeping `superClass`/`interfaces` eager.
+- **`LspServerService` socket readiness handshake (`ensureStarted` / `awaitSocketReady`)**:
+  dispatches `LocalServerSocket("lua-lsp")` binding ahead of foreground-notification IPC and
+  blocks client connect on an explicit readiness deferred, eliminating the 1s `ECONNREFUSED`
+  cold-start retry delay.
+- **Zero-exception parent walks (`BaseASTNode.safeParent`)**:
+  replaces `runCatching { node.parent }` exception-driven parent probes across evaluator, layout,
+  and checker hot paths.
+- **Checker & Java interop hot-path optimizations**:
+  - `DexClassModelAdapter`: method parameter types stay shallow shells; large lazy `DexLibrary`
+    catalogs (>128 classes, e.g. `android.dex` / `classes.dex`) keep field/return descriptors as
+    on-demand shells (reducing `android.app.Activity` cold DEX adaptation from `50.26 ms` to
+    `21.58 ms`, **-57%** on server JVM).
+  - `JvmWorkspaceEngine.lazyImportedSymbol`: skips wildcard `pkg.*` probes for non-class-like
+    (lowercase) identifiers and uses class-only lookup (avoiding repeated `ClassNotFoundException`
+    and full-DEX package scans on `activity`, `luajava`, `parent`, `_G`, `string`, etc.;
+    reducing `luajava`/`parent` probes by **-85% to -95%** and `mods/dingyi.lua` `importedSym`
+    overhead by **-62%**).
+  - `LuaJavaTypeSupport` + `ExpressionUsageChecker` + `ClassType`: memoizes Java-backed
+    `ClassType` hydration (e.g. `LuaActivity`) per evaluator, caches `ClassType.hashCode`, shares
+    the evaluator's import-target cache with `ExpressionUsageChecker`, and pre-filters JavaBean
+    getter/setter fallback scans on length+prefix before string allocation.
+- **Fast LSP providers & front-end**:
+  incremental-ready `LuaLexer` (~100 MB/s), fast recovery `LuaParser` (~15.5 MB/s), cached
+  `LspSemanticTokensProvider` / `LspInlayHintProvider` with bit-for-bit differential parity
+  against reference implementations, and cycle-safe `ExpressionTypeEvaluator` reducing upstream
+  AndroLua `lua/http.lua` from `4,878 ms` to `15.01 ms`.
+
+### Verified JVM Microbenchmarks (`2026-12-27`, `dingyi-server`, JDK 17)
+
+Measured via `LuaParserPerformanceBenchmarkTest` on the 12-file demo workspace and 32-file
+upstream AndroLua corpus (`jvmTest` 220/0/0 targeted + `jsNodeTest` 310/0/0 + `linuxX64Test`
+310/0/0; 0 Kotlin compiler warnings across JVM/JS/LinuxX64):
+
+| Benchmark | Result | Notes |
+| --- | ---: | --- |
+| Builtin overlay catalog load | `0.0 ms` | Precompiled `precompiled-catalog.b64` |
+| `workspace_cold_build_12files` | `346.52 ms` | `parse=33.2ms`, `binding=55.0ms`, `semantic=207.7ms` |
+| `workspace_incr_body_edit` | `21.88 ms/op` | 10 rounds, `avgAffected=1` |
+| `workspace_incr_export_edit` | `34.16 ms/op` | 5 rounds, `avgAffected=3` |
+| `lexer_500x_workspace` | `99.60 MB/s` | `0.025 ms/file` (4.30M tokens) |
+| `parser_strict_80x_lua` | `9.62 MB/s` | `0.281 ms/file` |
+| `parser_recovery_80x_workspace` | `15.48 MB/s` | `0.158 ms/file` |
+| `ast2lua_60x_lua` | `19.54 MB/s` | `0.138 ms/file` |
+| `semantic_pipeline_15x_workspace` | `2.18 ms/file` | 180 runs (`comment=23.2`, `binder=66.3`, `resolve=50.7`, `checker=243.5`, `model=4.9ms`) |
+| `upstream_androlua_corpus` (32 files) | `108.33 ms` | Worst file `lua/http.lua = 15.01 ms` (formerly `4,878 ms`) |
+| `lsp_completion_cold` / `warm` | `59.32 ms` / `2.75 ms` | 552 items on `main.lua` (`activity.`) |
+| `lsp_hover_symbol` / `non_symbol` | `0.84 ms` / `0.016 ms` | 30 rounds |
+| `lsp_semanticTokens_full_cold` / `warm` | `3.03 ms` / `0.031 ms` | `delta_warm = 0.067 ms` (2,605 ints) |
+| `lsp_inlayHint_cold` / `warm` | `1.27 ms` / `0.035 ms` | 112 hints |
+| `lsp_references` / `documentSymbol` / `formatting` | `0.66` / `0.35` / `1.09 ms` | 15–30 rounds |
+
+### Cold Deferred `main.lua` Checker Profile with `android.dex` + `classes.dex`
+
+Matching `LspServerService` (`deferPackageMemberReflection = true`, `deferDependencyGlobals = true`,
+`checkDiagnostics = false` on initial build, checking `main.lua` first on server JVM):
+
+| Metric (`main.lua` cold deferred check) | Before | After | Delta |
+| --- | ---: | ---: | ---: |
+| Total `CheckerPass` (`main.lua`, 5 diags) | `232.87 ms` | `172.89 ms` | **-25.8%** |
+| `android.app.Activity` DEX hydration | `50.26 ms` | `21.58 ms` | **-57.1%** |
+| `resolveImportedSymbol("luajava")` | `6.87–16.89 ms` | `0.84 ms` | **-88% to -95%** |
+| `resolveImportedSymbol("parent")` | `6.88–7.30 ms` | `1.07 ms` | **-85%** |
+| Per-node `ExpressionUsageChecker` walk (132 nodes) | `71.01 ms` | `51.52 ms` | **-27.4%** |
+| Repeat `LuaActivity` (`activity.xxx`) hydration | `0.16–0.27 ms` | `0.001 ms` | **~200x** |
+| Follow-up `mods/dingyi.lua` `importedSym` | `14.95–17.40 ms` | `5.75 ms` | **-62%** |
+
+> Note: On-device Release APK E2E timings on the Android API 28 software emulator reflect
+> single-threaded TCG emulation variance and are tracked separately from native host JVM
+> microbenchmarks. Re-running the emulator Release E2E after the `main.lua` checker & DEX
+> hydration optimization above is recommended to record updated emulator `CHECKER-PERF` numbers.
+
+---
+
+## Historical Baseline (2026-10-11)
+
 Measured on 2026-10-11 (Asia/Shanghai; remote logs use UTC). Performance acceptance remains open.
 
 ## Environment

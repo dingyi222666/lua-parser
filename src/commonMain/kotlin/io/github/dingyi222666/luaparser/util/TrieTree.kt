@@ -131,7 +131,7 @@ class TrieTree<T> {
     class LinkedPair<V> {
         var next: LinkedPair<V>? = null
 
-        var first: Char = 0.toChar()
+        var first: Char = '\u0000'
 
         var second: V? = null
     }

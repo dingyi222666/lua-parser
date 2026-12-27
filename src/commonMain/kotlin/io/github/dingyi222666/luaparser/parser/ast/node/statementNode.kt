@@ -1,7 +1,6 @@
 package io.github.dingyi222666.luaparser.parser.ast.node
 
 import io.github.dingyi222666.luaparser.parser.ast.visitor.ASTVisitor
-import kotlin.properties.Delegates
 
 private fun <T : IfClause> T.copyIfClauseFrom(source: IfClause, includeCondition: Boolean = true): T =
     copyCloneMetadataFrom(source).also { clause ->
@@ -388,7 +387,7 @@ class IfStatement : StatementNode, ASTNode() {
  * @description:
  **/
 class DoStatement : StatementNode, ASTNode() {
-    var body by Delegates.notNull<BlockNode>()
+    lateinit var body: BlockNode
     override fun toString(): String = "DoStatement(body=$body)"
 
     override fun <T> accept(visitor: ASTVisitor<T>, value: T) {
@@ -402,7 +401,7 @@ class DoStatement : StatementNode, ASTNode() {
 }
 
 class CommentStatement : StatementNode, ASTNode() {
-    var comment by Delegates.notNull<String>()
+    lateinit var comment: String
 
     var isDocComment = false
 

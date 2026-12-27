@@ -1,0 +1,1325 @@
+[
+  {
+    "id": "cases/pass/anonymous-functions-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = function()\n\tcall(1)\nend\n"
+  },
+  {
+    "id": "cases/pass/anonymous-functions-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "call(function()\n\tfoo(\"bar\")\nend)"
+  },
+  {
+    "id": "cases/pass/anonymous-functions-3",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = function(...) end"
+  },
+  {
+    "id": "cases/pass/anonymous-functions-4",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = function(a, b, ...) end"
+  },
+  {
+    "id": "cases/pass/assignment-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "x = 1"
+  },
+  {
+    "id": "cases/pass/assignment-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "a, b = 1, true"
+  },
+  {
+    "id": "cases/pass/assignment-3",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "-- Crazy assignment code from AmaranthineCodices\na, b, c.d.e[f][g][1], h:i().j[k]:l()[m] = true, false, 1, 4"
+  },
+  {
+    "id": "cases/pass/assignment-4",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "a = 1\nb = 2\n"
+  },
+  {
+    "id": "cases/pass/assignment-5",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "gui.Label.Text = \"LOADING DATA\" .. (\".\"):rep(dotCount)\n"
+  },
+  {
+    "id": "cases/pass/binops",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "a = foo and bar\nb = foo and bar or baz\nc = 1 + 2 * 3 - 4 ^ 2\nd = a + i < b / 2 + 1\ne = 5 + x ^ 2 * 8\nf = a < y and y <= z\ng = -x ^ 2\nh = x ^ y ^ z"
+  },
+  {
+    "id": "cases/pass/body-with-spaces",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "do\n    \nend"
+  },
+  {
+    "id": "cases/pass/call-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "call()\ncall(1)\ncall(1, 2)"
+  },
+  {
+    "id": "cases/pass/call-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "x.y(\"a\")\nx:y(\"b\")"
+  },
+  {
+    "id": "cases/pass/do",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "do\n\tcall()\nend"
+  },
+  {
+    "id": "cases/pass/empty",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": ""
+  },
+  {
+    "id": "cases/pass/exponents",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local num = 1e5\nlocal num2 = 1e-5\nlocal num3 = 1e+5"
+  },
+  {
+    "id": "cases/pass/fractional-numbers",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local num = 0.5\nlocal num2 = 0.5e5\nlocal num3 = .5\nlocal num4 = .5e5\nlocal num5 = 1.\n"
+  },
+  {
+    "id": "cases/pass/function-declaration-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "function x()\n\tcall()\nend"
+  },
+  {
+    "id": "cases/pass/function-declaration-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "function x.y:z() end"
+  },
+  {
+    "id": "cases/pass/function-shortcuts",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "call { x = 1 }\ncall \"hello\""
+  },
+  {
+    "id": "cases/pass/generic-for-loop-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "for index, value in pairs(list) do\n\tcall(index, value)\nend"
+  },
+  {
+    "id": "cases/pass/generic-for-loop-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "for index, value in next, list do\n\tcall(index, value)\nend"
+  },
+  {
+    "id": "cases/pass/goto-as-identifier",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "-- goto as an identifier is permitted in lua 5.1\nself.goto(\"foo\")"
+  },
+  {
+    "id": "cases/pass/gt-lt",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "call(1 < 2)\ncall(1 <= 2)\ncall(2 > 1)\ncall(2 >= 1)\ncall(x >= y)"
+  },
+  {
+    "id": "cases/pass/if-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "if x then\n\tcall()\nend"
+  },
+  {
+    "id": "cases/pass/if-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "if x then\n\tfoo()\nelse\n\tbar()\nend"
+  },
+  {
+    "id": "cases/pass/if-3",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "if x then\n\tfoo()\nelseif y then\n\tbar()\nend"
+  },
+  {
+    "id": "cases/pass/if-4",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "if x then\n\tfoo()\nelseif y then\n\tbar()\nelse\n\tbaz()\nend"
+  },
+  {
+    "id": "cases/pass/index-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = a.b.c"
+  },
+  {
+    "id": "cases/pass/index-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = call(\"a\").b"
+  },
+  {
+    "id": "cases/pass/local-assignment-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x"
+  },
+  {
+    "id": "cases/pass/local-assignment-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = 1"
+  },
+  {
+    "id": "cases/pass/local-assignment-3",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local a, b = 1, 2\nlocal c, d = 3, 4\nlocal e, f = 5, 6"
+  },
+  {
+    "id": "cases/pass/local-assignment-4",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x, y"
+  },
+  {
+    "id": "cases/pass/local-assignment-5",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = 1\n-- Then a comment\nlocal y = 1\n"
+  },
+  {
+    "id": "cases/pass/local-function-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local function x()\n\tcall(1)\nend\n"
+  },
+  {
+    "id": "cases/pass/local-function-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local function foo(a, b) end\nlocal function bar(...) end\nlocal function baz(a, b, ...) end"
+  },
+  {
+    "id": "cases/pass/mixed-indented-comments",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "\t-- Indented single line\n\t--[[\n\t\tIndented multi line\n\t]]"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[[\n\tsuch comments\n\tmuch lines\n\twow\n]]"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[=[\n\tnever have i used these weird equals signs comments\n\tbut im sure someone does\n]=]"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-3",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[=[\n--[[\n]=]"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-4",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[=====[\n\tlua be like\n]====]\n\tstill going\n]=====]"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-5",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[[\nlocal emotes = {\n\t[\":thinking:\"] = \"http://www.roblox.com/asset/?id=643340245\",\n\t[\":bug:\"] = \"http://www.roblox.com/asset/?id=860037275\"\n}\n]]"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-6",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local function x(...--[[comment here]])\nend"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-7",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[=[ μέλλον ]=]\n\n-- some text here\n"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-8",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[[👨🏾‍💻]]\nlocal more_code = here\n"
+  },
+  {
+    "id": "cases/pass/multi-line-comments-9",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[=[\n\n\tThis description starts one line down,\n\n\tAnd has a line in the middle, followed by trailing lines.\n\n\t```lua\n\tfunction test()\n\t\tprint(\"indentation\")\n\n\t\tdo\n\t\t\tprint(\"more indented\")\n\t\tend\n\tend\n\t```\n\n\n\t@class indentation\n\n\n]=]"
+  },
+  {
+    "id": "cases/pass/multi-line-string-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = [[Full Moon\nis a\nlossless\nLua parser]]"
+  },
+  {
+    "id": "cases/pass/multi-line-string-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = [=[This is\nseveral equal\nsigns]=]"
+  },
+  {
+    "id": "cases/pass/multi-line-string-3",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = [[\nlocal emotes = {\n\t[\":thinking:\"] = \"http://www.roblox.com/asset/?id=643340245\",\n\t[\":bug:\"] = \"http://www.roblox.com/asset/?id=860037275\"\n}\n]]"
+  },
+  {
+    "id": "cases/pass/multi-line-string-4",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "call([[doge]])"
+  },
+  {
+    "id": "cases/pass/multi-line-string-5",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local emoji = [[🧓🏽]]\nlocal more_code = here\n"
+  },
+  {
+    "id": "cases/pass/multi-line-string-6",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local foo = \"bar\\\nbaz\"\n"
+  },
+  {
+    "id": "cases/pass/multi-line-string-7",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local a = [=[[%s]]=]"
+  },
+  {
+    "id": "cases/pass/multi-line-string-8",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = [=[\\v<((do|load)file|require)\\s*\\(?['\"]\\zs[^'\"]+\\ze['\"]]=]"
+  },
+  {
+    "id": "cases/pass/negative-numbers",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local foo = x-1\nlocal foo = x -1\nprint(1+-3)\nlocal foo = -x+1"
+  },
+  {
+    "id": "cases/pass/numbers-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "_ = 0x02\n"
+  },
+  {
+    "id": "cases/pass/numeric-for-loop",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "for index = 1, 10 do call(index) end\nfor _ = start, final do end\nfor _ = 1, 10, 2 do end"
+  },
+  {
+    "id": "cases/pass/paren-expressions",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = 1 + (2 - 3)"
+  },
+  {
+    "id": "cases/pass/repeat-until",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "repeat\n\tcall()\nuntil condition"
+  },
+  {
+    "id": "cases/pass/return-break",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "do\n\treturn 1\nend\n\ndo\n\tbreak\nend\n\nreturn call()\n"
+  },
+  {
+    "id": "cases/pass/semicolons-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = 1; x = x + 1"
+  },
+  {
+    "id": "cases/pass/semicolons-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = 1\nreturn x;"
+  },
+  {
+    "id": "cases/pass/shebang",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "#!/usr/bin/env lua\n\nprint(\"Hello world\");\n"
+  },
+  {
+    "id": "cases/pass/single-line-comment-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "-- hello world\n-- and doge you too"
+  },
+  {
+    "id": "cases/pass/single-line-comment-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "call() -- This calls"
+  },
+  {
+    "id": "cases/pass/single-line-comment-3",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "-- tab\tin comment"
+  },
+  {
+    "id": "cases/pass/single-line-comment-4",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--[comment\n--(comment)\n--[=comment\n--\n"
+  },
+  {
+    "id": "cases/pass/single-line-comment-5",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--`signatures` the value defaults to zero or is ignored if `signatures.length\n--=== 0`. Whenever possible implementors should make an active decision about"
+  },
+  {
+    "id": "cases/pass/single-line-comment-6",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "--随便写点中文\n"
+  },
+  {
+    "id": "cases/pass/single-line-comment-7",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local a = 1\n\n--}}封装方便访问的接口=========================================="
+  },
+  {
+    "id": "cases/pass/strings",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "call(\"double\")\ncall('single')\ncall(\"foo\\nbar\")\ncall(\"\")"
+  },
+  {
+    "id": "cases/pass/strings-escape",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "call('\\\\')\ncall(\"\\\\\")\ncall({ [\"\\\\\"] = \"\" })"
+  },
+  {
+    "id": "cases/pass/strings-escape-newline",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "print(\"foo\\\n\tbar\")\n"
+  },
+  {
+    "id": "cases/pass/table-constructor-1",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = {\n}"
+  },
+  {
+    "id": "cases/pass/table-constructor-2",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = {1, 2, 3}"
+  },
+  {
+    "id": "cases/pass/table-constructor-3",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = {\n\ta = 1,\n\tb = 2,\n\tc = 3\n}\n\nlocal y = {\n\ta = 1,\n\tb = 2,\n\tc = 3,\n}"
+  },
+  {
+    "id": "cases/pass/table-constructor-4",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = {\n\t[call()] = 1,\n}"
+  },
+  {
+    "id": "cases/pass/table-constructor-5",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = {\n\t[call()] = 1,\n\t2,\n}"
+  },
+  {
+    "id": "cases/pass/table-constructor-6",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local foo = { bar }"
+  },
+  {
+    "id": "cases/pass/table-constructors-7",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local blacklist = {\n\t[\"Audio file failed to load (18).\"] = true;\n\t[\"HTTP 0 (HTTP 429 (HTTP/1.1 429 ProvisionedThroughputExceeded))\"] = true;\n\t[\"LoadCharacter can only be called when Player is in the world\"] = true;\n}"
+  },
+  {
+    "id": "cases/pass/table-constructors-8",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "return {\n\t[\"Noob Attack: Periastron\"] = \"Noob Attack - Periastron\";\n\t[\"Noob Attack꞉ Periastron\"] = \"Noob Attack - Periastron\";\n}\n"
+  },
+  {
+    "id": "cases/pass/table-constructors-9",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "-- comments separated by tab chars, should be parsed as trailing trivia of the tokens they are next to\n-- stylua: ignore\nlocal too = {\n\tx,\t\t-- string\n\ty,\t\t-- string\n}\n"
+  },
+  {
+    "id": "cases/pass/trivia-parsing",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local foo = bar -- trailing comment\n\n-- leading comment\nlocal bar = baz\nlocal baz = foo\n\ndo\n\tlocal foo = bar\n\t-- comment\n\tlocal bar = baz\nend"
+  },
+  {
+    "id": "cases/pass/unops",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local negativeLiteral = -3\nlocal negativeVariable = -x\nlocal notLiteral = not true\nlocal notVariable = not x\nlocal length = #x"
+  },
+  {
+    "id": "cases/pass/utf-8",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "print(\"👚 \" .. message)"
+  },
+  {
+    "id": "cases/pass/while",
+    "suite": "cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "while condition do\n\tcall()\n\tbreak\nend"
+  },
+  {
+    "id": "cases/fail/parser/assignment-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "x ="
+  },
+  {
+    "id": "cases/fail/parser/assignment-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "x = end"
+  },
+  {
+    "id": "cases/fail/parser/assignment-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "until = 3"
+  },
+  {
+    "id": "cases/fail/parser/bin-op-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return 1 +"
+  },
+  {
+    "id": "cases/fail/parser/bin-op-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return 1 + until"
+  },
+  {
+    "id": "cases/fail/parser/call-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "call("
+  },
+  {
+    "id": "cases/fail/parser/call-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "call(\"hello\""
+  },
+  {
+    "id": "cases/fail/parser/call-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "call(\"hello\", \"world\""
+  },
+  {
+    "id": "cases/fail/parser/call-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "call(end)"
+  },
+  {
+    "id": "cases/fail/parser/do-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "do\n\tcall()"
+  },
+  {
+    "id": "cases/fail/parser/do-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "do until end"
+  },
+  {
+    "id": "cases/fail/parser/function-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "function"
+  },
+  {
+    "id": "cases/fail/parser/function-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "function end"
+  },
+  {
+    "id": "cases/fail/parser/function-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "function() end"
+  },
+  {
+    "id": "cases/fail/parser/function-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "function x("
+  },
+  {
+    "id": "cases/fail/parser/function-5",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "function local() end"
+  },
+  {
+    "id": "cases/fail/parser/function-6",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "function x()"
+  },
+  {
+    "id": "cases/fail/parser/function-7",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "function x(..., a)\nend"
+  },
+  {
+    "id": "cases/fail/parser/function-8",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "function name:3() end"
+  },
+  {
+    "id": "cases/fail/parser/generic-for-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for x in"
+  },
+  {
+    "id": "cases/fail/parser/generic-for-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for x in pairs(y)"
+  },
+  {
+    "id": "cases/fail/parser/generic-for-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for x in pairs(y) do"
+  },
+  {
+    "id": "cases/fail/parser/generic-for-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for index, local in pairs(list) do end"
+  },
+  {
+    "id": "cases/fail/parser/if-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "if x then"
+  },
+  {
+    "id": "cases/fail/parser/if-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "if x then\nelse\n\tcall()"
+  },
+  {
+    "id": "cases/fail/parser/if-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "if local then end"
+  },
+  {
+    "id": "cases/fail/parser/if-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "if x then\nelseif y then"
+  },
+  {
+    "id": "cases/fail/parser/if-5",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "if x then\n\tcall1()\nelse\n\tcall2()\nelseif y then\n\tcall3()\nend"
+  },
+  {
+    "id": "cases/fail/parser/if-6",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "if x then\nelse then\n\tcall()\nend"
+  },
+  {
+    "id": "cases/fail/parser/if-7",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "if x then do\nend"
+  },
+  {
+    "id": "cases/fail/parser/index-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "x[2"
+  },
+  {
+    "id": "cases/fail/parser/index-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "x["
+  },
+  {
+    "id": "cases/fail/parser/index-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "x[] = 1"
+  },
+  {
+    "id": "cases/fail/parser/index-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local y = x[end]"
+  },
+  {
+    "id": "cases/fail/parser/index-5",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return name.until"
+  },
+  {
+    "id": "cases/fail/parser/last-stmt-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local function x()\n\treturn 1\n\treturn 2\nend\n"
+  },
+  {
+    "id": "cases/fail/parser/last-stmt-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local a = pcall(function()\n\treturn\n\treturn\nend)"
+  },
+  {
+    "id": "cases/fail/parser/local-assignment-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x y"
+  },
+  {
+    "id": "cases/fail/parser/local-assignment-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x ="
+  },
+  {
+    "id": "cases/fail/parser/local-assignment-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x = 1,"
+  },
+  {
+    "id": "cases/fail/parser/local-assignment-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local end"
+  },
+  {
+    "id": "cases/fail/parser/local-assignment-5",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x = end"
+  },
+  {
+    "id": "cases/fail/parser/local-assignment-6",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x =\nlocal y = 2\n"
+  },
+  {
+    "id": "cases/fail/parser/local-function-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local function"
+  },
+  {
+    "id": "cases/fail/parser/local-function-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local function x"
+  },
+  {
+    "id": "cases/fail/parser/local-function-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local function x("
+  },
+  {
+    "id": "cases/fail/parser/local-function-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local function x()\n\tcall()"
+  },
+  {
+    "id": "cases/fail/parser/local-function-5",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local function do()\n\tcall()\nend"
+  },
+  {
+    "id": "cases/fail/parser/local-function-6",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local function x(,,,)\nend"
+  },
+  {
+    "id": "cases/fail/parser/local-function-7",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local function foo(x, y,)\n\tprint(x, y)\nend\n"
+  },
+  {
+    "id": "cases/fail/parser/method-call-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return name:"
+  },
+  {
+    "id": "cases/fail/parser/method-call-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return name:method"
+  },
+  {
+    "id": "cases/fail/parser/method-call-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return name:method(until)"
+  },
+  {
+    "id": "cases/fail/parser/numeric-for-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for x"
+  },
+  {
+    "id": "cases/fail/parser/numeric-for-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for x ="
+  },
+  {
+    "id": "cases/fail/parser/numeric-for-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for x = 1"
+  },
+  {
+    "id": "cases/fail/parser/numeric-for-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for x = 1, 10 do"
+  },
+  {
+    "id": "cases/fail/parser/numeric-for-5",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "for local = 1, 10 do end"
+  },
+  {
+    "id": "cases/fail/parser/paren-expression-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return ("
+  },
+  {
+    "id": "cases/fail/parser/paren-expression-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return (3, 4"
+  },
+  {
+    "id": "cases/fail/parser/paren-expression-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return (3, 4,"
+  },
+  {
+    "id": "cases/fail/parser/paren-expression-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return ()"
+  },
+  {
+    "id": "cases/fail/parser/paren-expression-5",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return (until)"
+  },
+  {
+    "id": "cases/fail/parser/repeat-until-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "repeat"
+  },
+  {
+    "id": "cases/fail/parser/repeat-until-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "repeat\n\tcall()"
+  },
+  {
+    "id": "cases/fail/parser/repeat-until-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "repeat\n\tcall()\nuntil"
+  },
+  {
+    "id": "cases/fail/parser/repeat-until-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "repeat\n\tcall()\nuntil end"
+  },
+  {
+    "id": "cases/fail/parser/stmt-after-break-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "print(\"1\")\nbreak -- this can be replaced with break/return\nprint(\"2\")\n"
+  },
+  {
+    "id": "cases/fail/parser/stmt-after-return-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "print(\"1\")\nreturn;\nprint(\"2\")\n"
+  },
+  {
+    "id": "cases/fail/parser/table-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return {"
+  },
+  {
+    "id": "cases/fail/parser/table-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return {\n\ta = 1,"
+  },
+  {
+    "id": "cases/fail/parser/table-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return {\n\ta ="
+  },
+  {
+    "id": "cases/fail/parser/table-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return { until }"
+  },
+  {
+    "id": "cases/fail/parser/table-5",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return {\n\tuntil = 1,\n}"
+  },
+  {
+    "id": "cases/fail/parser/table-6",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return {\n\tx = until,\n}"
+  },
+  {
+    "id": "cases/fail/parser/table-7",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return {\n\t[until] = true,\n}"
+  },
+  {
+    "id": "cases/fail/parser/table-8",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return {\n\t[] = 1,\n}"
+  },
+  {
+    "id": "cases/fail/parser/table-9",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x = {\n\t[a.b.c = 10,\n}\n"
+  },
+  {
+    "id": "cases/fail/parser/un-op-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return not"
+  },
+  {
+    "id": "cases/fail/parser/un-op-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "return not end"
+  },
+  {
+    "id": "cases/fail/parser/while-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "while"
+  },
+  {
+    "id": "cases/fail/parser/while-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "while until do end"
+  },
+  {
+    "id": "cases/fail/parser/while-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "while true do\n\tcall()"
+  },
+  {
+    "id": "cases/fail/parser/while-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "while true\n\tcall()\nend"
+  },
+  {
+    "id": "cases/fail/tokenizer/bad-numbers-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "_ = 1edoge"
+  },
+  {
+    "id": "cases/fail/tokenizer/unclosed-comment-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "--[["
+  },
+  {
+    "id": "cases/fail/tokenizer/unclosed-string-1",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x = \"hello"
+  },
+  {
+    "id": "cases/fail/tokenizer/unclosed-string-2",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x = 'hello"
+  },
+  {
+    "id": "cases/fail/tokenizer/unclosed-string-3",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x = [[hello\nworld"
+  },
+  {
+    "id": "cases/fail/tokenizer/unclosed-string-4",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "\"recover\nlocal x = 1\n"
+  },
+  {
+    "id": "cases/fail/tokenizer/unexpected-character",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "local x = 🤔"
+  },
+  {
+    "id": "cases/fail/tokenizer/wrong-place-shebang",
+    "suite": "cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "\n#!/usr/bin/env luajit\n\nprint(\"hello\");\n"
+  },
+  {
+    "id": "lua52_cases/pass/goto-1",
+    "suite": "lua52_cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "for i=1, 10 do\n\tif i == 5 then\n\t\tgoto done\n\tend\nend\n::done::"
+  },
+  {
+    "id": "lua52_cases/pass/not-z-escape-string",
+    "suite": "lua52_cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "print(\"testing \\\n\t   twelve\")"
+  },
+  {
+    "id": "lua52_cases/pass/numbers",
+    "suite": "lua52_cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "-- fractional hexadecimal\nlocal a = 0x0.1E\n\n-- binary exponent in hexadecimal\nlocal b = 0xA23p-4\n\n-- a mixture of both\nlocal c = 0X1.921FB54442D18P+1\n"
+  },
+  {
+    "id": "lua52_cases/pass/z-escape-string",
+    "suite": "lua52_cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "print(\"testing \\z\n\t   twelve\")"
+  },
+  {
+    "id": "lua53_cases/pass/binary-operators",
+    "suite": "lua53_cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local a = 1 & 2\nlocal b = 1 | 2\nlocal c = 1 << 2\nlocal d = 1 >> 2\nlocal e = 1 ~ 2\nlocal f = 1 // 2"
+  },
+  {
+    "id": "lua53_cases/pass/unary-operators",
+    "suite": "lua53_cases/pass",
+    "version": "LUA_5_3",
+    "expectAccept": true,
+    "source": "local x = ~1"
+  },
+  {
+    "id": "lua53_cases/fail/parser/double-greater-than-binop",
+    "suite": "lua53_cases/fail",
+    "version": "LUA_5_3",
+    "expectAccept": false,
+    "source": "-- We shouldn't parse this as >> since it has a space in between\nlocal x = 1 > > 2"
+  },
+  {
+    "id": "lua54_cases/pass/attributes",
+    "suite": "lua54_cases/pass",
+    "version": "LUA_5_4",
+    "expectAccept": true,
+    "source": "local a <const> = 5\nlocal d <close>\nlocal e <const>, f <close> = 1, 2\nlocal g <const>, h <close>\nlocal i <const>, j, k <close>"
+  },
+  {
+    "id": "lua54_cases/fail/parser/unclosed-attribute-1",
+    "suite": "lua54_cases/fail",
+    "version": "LUA_5_4",
+    "expectAccept": false,
+    "source": "local name <const"
+  },
+  {
+    "id": "lua54_cases/fail/parser/unclosed-attribute-2",
+    "suite": "lua54_cases/fail",
+    "version": "LUA_5_4",
+    "expectAccept": false,
+    "source": "local name <const = 10"
+  }
+]

@@ -31,6 +31,8 @@ import org.eclipse.lsp4j.Hover
 import org.eclipse.lsp4j.HoverParams
 import org.eclipse.lsp4j.InlayHint
 import org.eclipse.lsp4j.InlayHintParams
+import org.eclipse.lsp4j.LinkedEditingRangeParams
+import org.eclipse.lsp4j.LinkedEditingRanges
 import org.eclipse.lsp4j.Location
 import org.eclipse.lsp4j.LocationLink
 import org.eclipse.lsp4j.PrepareRenameParams
@@ -50,6 +52,7 @@ import org.eclipse.lsp4j.SignatureHelp
 import org.eclipse.lsp4j.SignatureHelpParams
 import org.eclipse.lsp4j.SymbolInformation
 import org.eclipse.lsp4j.TextDocumentContentChangeEvent
+import org.eclipse.lsp4j.TypeDefinitionParams
 import org.eclipse.lsp4j.VersionedTextDocumentIdentifier
 import org.eclipse.lsp4j.WorkspaceEdit
 import org.eclipse.lsp4j.jsonrpc.messages.Either
@@ -90,7 +93,7 @@ class LuaTextDocumentService(
         }
         val document = params.textDocument
         val uri = document.uri
-        System.err.println("LSP-DEVICE: didOpen uri=$uri len=${document.text.length} v=${document.version}")
+        lspDeviceLog { "LSP-DEVICE: didOpen uri=$uri len=${document.text.length} v=${document.version}" }
         val diagnostics = synchronized(stateLock) {
             openDocuments[uri] = OpenDocument(uri, document.text, document.version)
             languageService.didOpen(params)
@@ -104,7 +107,7 @@ class LuaTextDocumentService(
         }
         val document = params.textDocument
         val uri = document.uri
-        System.err.println("LSP-DEVICE: didChange uri=$uri changes=${params.contentChanges.size} v=${document.version}")
+        lspDeviceLog { "LSP-DEVICE: didChange uri=$uri changes=${params.contentChanges.size} v=${document.version}" }
         val diagnostics = synchronized(stateLock) {
             val openDocument = openDocuments[uri] ?: return@synchronized null
             val incomingVersion = document.version
@@ -214,6 +217,15 @@ class LuaTextDocumentService(
             completedFuture(Either.forLeft(languageService.declaration(params).toMutableList()))
         }
 
+    override fun typeDefinition(params: TypeDefinitionParams): CompletableFuture<Either<MutableList<out Location>, MutableList<out LocationLink>>> =
+        guardedRequest(
+            quietResponse = {
+                completedFuture(Either.forLeft<MutableList<out Location>, MutableList<out LocationLink>>(mutableListOf()))
+            }
+        ) {
+            completedFuture(Either.forLeft(languageService.typeDefinition(params).toMutableList()))
+        }
+
     override fun documentHighlight(params: DocumentHighlightParams): CompletableFuture<MutableList<out DocumentHighlight>> =
         simpleRequest(mutableListOf()) { languageService.documentHighlights(params).toMutableList() }
 
@@ -242,6 +254,14 @@ class LuaTextDocumentService(
     /** TASK-518 — textDocument/rename: WorkspaceEdit of identifier-span TextEdits for same-file locals (declaration + refs); missing / unsafe positions → empty edit (no crash); quiet → empty edit. Multi-file rename stays limited to same-file lexical sites. */
     override fun rename(params: RenameParams): CompletableFuture<WorkspaceEdit> =
         simpleRequest(WorkspaceEdit(emptyMap())) { languageService.rename(params) }
+
+    /** textDocument/linkedEditingRange: linked single-line identifier spans for same-file locals/params; non-identifiers / quiet policy → null. */
+    override fun linkedEditingRange(params: LinkedEditingRangeParams): CompletableFuture<LinkedEditingRanges> =
+        guardedRequest(
+            quietResponse = { completedFuture<LinkedEditingRanges>(null) }
+        ) {
+            completedFuture(languageService.linkedEditingRanges(params))
+        }
 
     /** TASK-520 — textDocument/prepareCallHierarchy: CallHierarchyItem for local functions (definitions or call sites); non-function positions soft-degrade to empty without throw. */
     override fun prepareCallHierarchy(params: CallHierarchyPrepareParams): CompletableFuture<List<CallHierarchyItem>> =
@@ -319,7 +339,7 @@ class LuaTextDocumentService(
     /** TASK-274 — textDocument/onTypeFormatting for Lua `end` / `then` triggers; soft-degrades to an empty list under quiet policies / unknown triggers / malformed buffers. */
     override fun onTypeFormatting(
         params: DocumentOnTypeFormattingParams
-    ): CompletableFuture<List<out TextEdit>> =
+    ): CompletableFuture<List<TextEdit>> =
         simpleRequest(emptyList()) { languageService.onTypeFormatting(params) }
 
     private fun <T> guardedRequest(
@@ -327,7 +347,11 @@ class LuaTextDocumentService(
         acceptedRequest: () -> CompletableFuture<T>
     ): CompletableFuture<T> {
         return when (val policy = requestPolicy()) {
-            LspTextDocumentRequestPolicy.Accept -> acceptedRequest()
+            LspTextDocumentRequestPolicy.Accept -> try {
+                acceptedRequest()
+            } catch (cancelled: java.util.concurrent.CancellationException) {
+                failedFuture(cancelled)
+            }
             LspTextDocumentRequestPolicy.QuietEmpty -> quietResponse()
             is LspTextDocumentRequestPolicy.Reject -> failedFuture(IllegalStateException(policy.reason))
         }

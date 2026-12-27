@@ -53,6 +53,7 @@ function runProtocol(info, files) {
     const pending = new Map();
     let nextId = 1;
     let diagnosticsResolve = null;
+    let diagnosticsExpectedUri = null;
     let diagnosticsTimer = null;
     let settled = false;
 
@@ -105,9 +106,13 @@ function runProtocol(info, files) {
         return;
       }
       if (message.method === 'textDocument/publishDiagnostics' && diagnosticsResolve) {
-        if (diagnosticsTimer) clearTimeout(diagnosticsTimer);
-        diagnosticsResolve(message.params);
-        diagnosticsResolve = null;
+        if (!diagnosticsExpectedUri || message.params?.uri === diagnosticsExpectedUri) {
+          if (diagnosticsTimer) clearTimeout(diagnosticsTimer);
+          const resolveFn = diagnosticsResolve;
+          diagnosticsResolve = null;
+          diagnosticsExpectedUri = null;
+          resolveFn(message.params);
+        }
         return;
       }
       if (message.id != null && message.method) {
@@ -135,19 +140,36 @@ function runProtocol(info, files) {
         if (!initialized?.capabilities) throw new Error('Initialize response omitted capabilities');
         notify('initialized', {});
 
+        // Verify workspace/didChangeConfiguration push (including bridge dex injection
+        // and optional Android platform jar when available on the host).
+        const configSettings = {
+          'androlua.imports': ['String'],
+          'jvm.importPrefixes': ['java.lang', 'android.widget', 'android.view'],
+        };
+        if (info.androidJarPresent && info.androidJar) {
+          configSettings['jvm.androidJar'] = info.androidJar;
+        }
+        notify('workspace/didChangeConfiguration', { settings: configSettings });
+
         const entry = files.find((file) => file.name === 'main.lua')
           || files.find((file) => file.name.endsWith('/main.lua'))
           || files[0];
         if (!entry || typeof entry.text !== 'string') {
           throw new Error('Workspace API did not return an entry file with source text');
         }
-        const diagnostics = new Promise((resolveDiagnostics, rejectDiagnostics) => {
+        const waitForDiagnostics = (expectedUri, timeoutMs = 60000) => new Promise((resolveDiagnostics, rejectDiagnostics) => {
+          diagnosticsExpectedUri = expectedUri;
           diagnosticsResolve = resolveDiagnostics;
           diagnosticsTimer = setTimeout(
-            () => rejectDiagnostics(new Error('Timed out waiting for didOpen diagnostics')),
-            60000
+            () => {
+              diagnosticsResolve = null;
+              diagnosticsExpectedUri = null;
+              rejectDiagnostics(new Error(`Timed out waiting for diagnostics for ${expectedUri}`));
+            },
+            timeoutMs
           );
         });
+        const diagnostics = waitForDiagnostics(entry.uri);
         notify('textDocument/didOpen', {
           textDocument: {
             uri: entry.uri,
@@ -500,21 +522,26 @@ function runProtocol(info, files) {
           }
         });
 
-        // 8. textDocument/codeAction — NOT advertised by this server, so only probe
-        // if the capability ever shows up (then an array is mandatory).
-        if (initialized.capabilities.codeActionProvider) {
-          const codeActions = await request('textDocument/codeAction', {
-            textDocument: { uri: entry.uri },
-            range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
-            context: { diagnostics: [] },
-          }, 60000);
-          if (!Array.isArray(codeActions)) {
-            throw new Error(
-              `codeAction must return an array; got ${codeActions === null ? 'null' : typeof codeActions}`
-            );
-          }
-        } else {
-          console.log('[smoke] skipping textDocument/codeAction probe: not advertised (server must reject it)');
+        // 8. textDocument/codeAction — advertised with quickfix kind; must return
+        // an array even on a diagnostic-free range.
+        const advertisedCodeAction = initialized.capabilities.codeActionProvider;
+        const advertisesQuickFix = advertisedCodeAction === true
+          || (Array.isArray(advertisedCodeAction?.codeActionKinds)
+            && advertisedCodeAction.codeActionKinds.includes('quickfix'));
+        if (!advertisesQuickFix) {
+          throw new Error(
+            `Initialize capabilities must advertise codeActionProvider with "quickfix"; got ${JSON.stringify(advertisedCodeAction)}`
+          );
+        }
+        const emptyCodeActions = await request('textDocument/codeAction', {
+          textDocument: { uri: entry.uri },
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+          context: { diagnostics: [], only: ['quickfix'] },
+        }, 60000);
+        if (!Array.isArray(emptyCodeActions)) {
+          throw new Error(
+            `codeAction must return an array; got ${emptyCodeActions === null ? 'null' : typeof emptyCodeActions}`
+          );
         }
 
         // 9. textDocument/semanticTokens/full/delta — reuses resultId from the full
@@ -570,10 +597,93 @@ function runProtocol(info, files) {
           }
         });
 
+        // 11. textDocument/linkedEditingRange — advertised and returns valid same-line spans for local.
+        if (!initialized.capabilities.linkedEditingRangeProvider) {
+          throw new Error('Initialize capabilities omitted linkedEditingRangeProvider');
+        }
+        const linkedRanges = await request('textDocument/linkedEditingRange', {
+          textDocument: { uri: entry.uri },
+          position: renamePosition,
+        }, 60000);
+        if (!linkedRanges || !Array.isArray(linkedRanges.ranges) || linkedRanges.ranges.length === 0) {
+          throw new Error(
+            `linkedEditingRange must return non-empty ranges for local '${renameTarget}'; got ${JSON.stringify(linkedRanges)}`
+          );
+        }
+        linkedRanges.ranges.forEach((range, index) => {
+          assertRangeShape(range, `linkedEditingRange[${index}]`);
+        });
+
+        // 12. textDocument/codeAction QuickFix — open a diagnostic-bearing probe file
+        // and verify real QuickFix edits (unused local prefix, diagnostic suppression,
+        // and ALua+ auto-import).
+        const probeUri = `${info.workspaceUri.replace(/\/+$/, '')}/__smoke_codeaction_probe.lua`;
+        const probeSource = [
+          'local unusedSmokeVar = 1',
+          'local items = ArrayList()',
+          'return items',
+        ].join('\n');
+        const probeDiagPromise = waitForDiagnostics(probeUri);
+        notify('textDocument/didOpen', {
+          textDocument: {
+            uri: probeUri,
+            languageId: 'lua',
+            version: 1,
+            text: probeSource,
+          },
+        });
+        const probePublished = await probeDiagPromise;
+        const unusedDiag = (probePublished.diagnostics || []).find(
+          (d) => String(d.code || '').includes('unused') || String(d.message || '').includes('unusedSmokeVar')
+        );
+        if (!unusedDiag) {
+          throw new Error(
+            `codeAction probe expected an unused-local diagnostic for unusedSmokeVar; got ${JSON.stringify(probePublished.diagnostics)}`
+          );
+        }
+        const unusedActions = await request('textDocument/codeAction', {
+          textDocument: { uri: probeUri },
+          range: unusedDiag.range,
+          context: { diagnostics: [unusedDiag], only: ['quickfix'] },
+        }, 60000);
+        if (!Array.isArray(unusedActions) || unusedActions.length === 0) {
+          throw new Error(`codeAction returned no QuickFix actions for unused local: ${JSON.stringify(unusedActions)}`);
+        }
+        const prefixAction = unusedActions.find(
+          (a) => a?.kind === 'quickfix' && typeof a.title === 'string' && a.title.includes("Prefix 'unusedSmokeVar' with '_'")
+        );
+        const prefixEdits = prefixAction?.edit?.changes?.[probeUri];
+        if (!Array.isArray(prefixEdits) || !prefixEdits.some((e) => e.newText === '_unusedSmokeVar')) {
+          throw new Error(`codeAction missing unused-local prefix edit: ${JSON.stringify(unusedActions)}`);
+        }
+        const suppressAction = unusedActions.find(
+          (a) => a?.kind === 'quickfix' && typeof a.title === 'string' && a.title.includes('unused-local')
+        );
+        const suppressEdits = suppressAction?.edit?.changes?.[probeUri];
+        if (!Array.isArray(suppressEdits) || !suppressEdits.some((e) => String(e.newText).includes('---@diagnostic disable-next-line: unused-local'))) {
+          throw new Error(`codeAction missing diagnostic suppression edit: ${JSON.stringify(unusedActions)}`);
+        }
+
+        // Cursor-based ALua+ auto-import QuickFix for ArrayList -> java.util.ArrayList
+        const arrayListPos = positionAt(probeSource, probeSource.indexOf('ArrayList') + 2);
+        const importActions = await request('textDocument/codeAction', {
+          textDocument: { uri: probeUri },
+          range: { start: arrayListPos, end: arrayListPos },
+          context: { diagnostics: [], only: ['quickfix'] },
+        }, 60000);
+        const importAction = (Array.isArray(importActions) ? importActions : []).find(
+          (a) => a?.kind === 'quickfix' && typeof a.title === 'string' && a.title.includes("Import 'java.util.ArrayList'")
+        );
+        const importEdits = importAction?.edit?.changes?.[probeUri];
+        if (!Array.isArray(importEdits) || !importEdits.some((e) => String(e.newText).includes('import "java.util.ArrayList"'))) {
+          throw new Error(`codeAction missing ALua+ auto-import edit for java.util.ArrayList: ${JSON.stringify(importActions)}`);
+        }
+        notify('textDocument/didClose', { textDocument: { uri: probeUri } });
+
         console.log(
           `[smoke] capability probes passed on ${entry.name}: references, documentHighlight, ` +
           'selectionRange, rangeFormatting, prepareRename+rename, inlayHint, ' +
-          'semanticTokens/full/delta, workspace/symbol'
+          'semanticTokens/full/delta, workspace/symbol, linkedEditingRange, codeAction (QuickFix)'
         );
 
         // AndroLua layout (.aly) file: must open as a parsed Lua document, and an empty

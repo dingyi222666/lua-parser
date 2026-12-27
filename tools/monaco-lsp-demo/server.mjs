@@ -3,18 +3,23 @@
  * Monaco LSP demo bridge:
  *  - HTTP static files + /api/*
  *  - WebSocket /lsp  (one JSON-RPC object per WS message)
- *  - Starts the JVM lua-parser LSP through Gradle over stdio (Content-Length framing)
+ *  - Launches the JVM lua-parser LSP over stdio (Content-Length framing),
+ *    preferring the prebuilt fat jar (build/libs/luaparser-lsp-all.jar) for
+ *    fast multi-client startup and falling back to Gradle wrapper when absent.
  *
  * Usage (from repo root or this dir):
+ *   ./gradlew lspFatJar                      # optional, enables instant startup
  *   node tools/monaco-lsp-demo/server.mjs
  *   # or: cd tools/monaco-lsp-demo && npm start
  *
  * Env:
  *   PORT=3099
- *   JAVA_HOME=...      JDK used to run Gradle
- *   ANDROID_JAR=...   optional override
- *   DEMO_DEX=...       optional dex classpath override (default: workspace/libs/classes.dex)
- *   LUA_PARSER_ROOT=... repo root (auto-detected)
+ *   JAVA_HOME=...                  JDK used to run java (11+) or Gradle (17-21)
+ *   LUA_PARSER_LSP_JAR=...         explicit path to luaparser-lsp-all.jar
+ *   LUA_PARSER_LSP_CLASSPATH_FILE=... explicit classpath file (java -cp mode)
+ *   ANDROID_JAR=...                optional override
+ *   DEMO_DEX=...                   optional dex classpath override
+ *   LUA_PARSER_ROOT=...            repo root (auto-detected)
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -48,18 +53,23 @@ const REPO_ROOT = findRepoRoot();
 const PORT = Number(process.env.PORT || 3099);
 
 /**
- * Dex library shipped with the demo workspace. The bridge injects its path as a
- * "jvm.classpath" entry on workspace/didChangeConfiguration (see injectDexClasspath
- * below and the README "Dex support" section); the LSP mounts it through
- * JvmWorkspaceConfiguration/DexLibraryMounter.
+ * Dex library shipped with the demo workspace (or fallback in the Android sample
+ * corpus when gitignored workspace/libs/classes.dex is absent). The bridge injects
+ * its path as a "jvm.classpath" entry on workspace/didChangeConfiguration so the
+ * LSP mounts it through JvmWorkspaceConfiguration/DexLibraryMounter.
  */
 const DEMO_DEX_PATH = path.join(WORKSPACE_DIR, 'libs', 'classes.dex');
+const SAMPLE_DEX_FALLBACK = path.join(
+  REPO_ROOT, 'android', 'sample', 'src', 'main', 'assets', 'project', 'libs', 'classes.dex'
+);
 
 function resolveDexClasspath() {
   if (process.env.DEMO_DEX && fs.existsSync(process.env.DEMO_DEX)) {
     return path.resolve(process.env.DEMO_DEX);
   }
-  return fs.existsSync(DEMO_DEX_PATH) ? DEMO_DEX_PATH : '';
+  if (fs.existsSync(DEMO_DEX_PATH)) return DEMO_DEX_PATH;
+  if (fs.existsSync(SAMPLE_DEX_FALLBACK)) return SAMPLE_DEX_FALLBACK;
+  return '';
 }
 
 function resolveAndroidJar() {
@@ -134,14 +144,22 @@ function javaHomeCandidates(parent, suffix = '') {
     .filter((candidate) => fs.existsSync(candidate));
 }
 
-function resolveJava17Home() {
+function isSupportedJavaMajor(major, minMajor, maxMajor) {
+  if (major == null || major < minMajor) return false;
+  if (maxMajor != null && major > maxMajor) return false;
+  return true;
+}
+
+function resolveJavaHome({ minMajor = 11, maxMajor = null } = {}) {
   const executable = process.platform === 'win32' ? 'java.exe' : 'java';
   const candidates = [];
   if (process.env.JAVA_HOME) candidates.push(process.env.JAVA_HOME);
 
   if (process.platform === 'darwin' && fs.existsSync('/usr/libexec/java_home')) {
-    const result = spawnSync('/usr/libexec/java_home', ['-v', '17'], { encoding: 'utf8' });
-    if (result.status === 0 && result.stdout.trim()) candidates.push(result.stdout.trim());
+    for (const ver of ['17', '21', '11']) {
+      const result = spawnSync('/usr/libexec/java_home', ['-v', ver], { encoding: 'utf8' });
+      if (result.status === 0 && result.stdout.trim()) candidates.push(result.stdout.trim());
+    }
     candidates.push(...javaHomeCandidates(
       path.join(process.env.HOME || '', 'Library', 'Java', 'JavaVirtualMachines'),
       path.join('Contents', 'Home')
@@ -156,41 +174,98 @@ function resolveJava17Home() {
   }
   candidates.push(...javaHomeCandidates(path.join(process.env.HOME || '', '.sdkman', 'candidates', 'java')));
 
+  const matches = [];
   for (const candidate of [...new Set(candidates.map((home) => path.resolve(home)))]) {
     const java = path.join(candidate, 'bin', executable);
-    if (fs.existsSync(java) && javaMajor(java) === 17) return candidate;
+    if (!fs.existsSync(java)) continue;
+    const major = javaMajor(java);
+    if (isSupportedJavaMajor(major, minMajor, maxMajor)) {
+      // Honor explicit JAVA_HOME immediately if compatible.
+      if (process.env.JAVA_HOME && path.resolve(process.env.JAVA_HOME) === candidate) {
+        return { javaHome: candidate, major };
+      }
+      matches.push({ javaHome: candidate, major });
+    }
   }
-  if (javaMajor('java') === 17) return null;
+  // Prefer JDK 17 when multiple compatible JDKs are installed.
+  const preferred17 = matches.find((m) => m.major === 17);
+  if (preferred17) return preferred17;
+  if (matches.length > 0) return matches[0];
+
+  const pathMajor = javaMajor('java');
+  if (isSupportedJavaMajor(pathMajor, minMajor, maxMajor)) {
+    return { javaHome: null, major: pathMajor };
+  }
+  const requirement = maxMajor ? `JDK ${minMajor}-${maxMajor}` : `JDK ${minMajor}+`;
   throw new Error(
-    'JDK 17 is required to start the Monaco LSP demo. Set JAVA_HOME to a JDK 17 installation.'
+    `${requirement} is required to start the Monaco LSP demo. Set JAVA_HOME to a compatible JDK.`
   );
+}
+
+function javaEnvAndBinary(resolvedJava) {
+  const executable = process.platform === 'win32' ? 'java.exe' : 'java';
+  const env = { ...process.env };
+  if (resolvedJava.javaHome) {
+    env.JAVA_HOME = resolvedJava.javaHome;
+    env.PATH = `${path.join(resolvedJava.javaHome, 'bin')}${path.delimiter}${env.PATH || ''}`;
+  }
+  const java = resolvedJava.javaHome ? path.join(resolvedJava.javaHome, 'bin', executable) : 'java';
+  return { env, java, javaHome: resolvedJava.javaHome || env.JAVA_HOME || 'PATH java', major: resolvedJava.major };
+}
+
+function resolveFatJarPath() {
+  if (process.env.LUA_PARSER_LSP_JAR) {
+    const configured = path.resolve(process.env.LUA_PARSER_LSP_JAR);
+    if (fs.existsSync(configured)) return configured;
+  }
+  const defaultFatJar = path.join(REPO_ROOT, 'build', 'libs', 'luaparser-lsp-all.jar');
+  if (fs.existsSync(defaultFatJar)) return defaultFatJar;
+  return null;
 }
 
 /**
  * Remote-build launch: when LUA_PARSER_LSP_CLASSPATH_FILE is set, the LSP server
- * starts with plain `java -cp <contents> <main>` instead of the Gradle wrapper —
- * the E2E policy builds on a remote host and copies the distribution back, so the
- * smoke can verify a remote-built server without ever invoking Gradle locally.
+ * starts with plain `java -cp <contents> <main>` instead of the Gradle wrapper.
  */
-function resolvePlainJavaLaunch() {
+function resolvePlainJavaClasspathLaunch() {
   const classpathFile = process.env.LUA_PARSER_LSP_CLASSPATH_FILE;
   if (!classpathFile || !fs.existsSync(classpathFile)) return null;
   const classpath = fs.readFileSync(classpathFile, 'utf8').trim();
   if (!classpath) return null;
   const mainClass = process.env.LUA_PARSER_LSP_MAIN || 'io.github.dingyi222666.luaparser.lsp.LuaLanguageServerLauncherKt';
-  const javaHome = resolveJava17Home();
-  const env = { ...process.env };
-  if (javaHome) {
-    env.JAVA_HOME = javaHome;
-    env.PATH = `${path.join(javaHome, 'bin')}${path.delimiter}${env.PATH || ''}`;
-  }
-  const java = javaHome ? path.join(javaHome, 'bin', 'java') : 'java';
+  const resolved = javaEnvAndBinary(resolveJavaHome({ minMajor: 11 }));
   return {
-    command: java,
+    mode: 'classpath',
+    usesGradle: false,
+    command: resolved.java,
     args: ['-cp', classpath, mainClass],
     shell: false,
-    env,
-    javaHome: javaHome || env.JAVA_HOME || 'PATH java',
+    env: resolved.env,
+    javaHome: resolved.javaHome,
+    javaMajor: resolved.major,
+    description: 'java -cp <LUA_PARSER_LSP_CLASSPATH_FILE>',
+  };
+}
+
+/**
+ * Fast local launch: when `build/libs/luaparser-lsp-all.jar` (built by
+ * `./gradlew lspFatJar`) exists, spawn `java -jar` directly with no Gradle lock
+ * so multiple browser tabs can connect concurrently.
+ */
+function resolveFatJarLaunch() {
+  const fatJar = resolveFatJarPath();
+  if (!fatJar) return null;
+  const resolved = javaEnvAndBinary(resolveJavaHome({ minMajor: 11 }));
+  return {
+    mode: 'fatJar',
+    usesGradle: false,
+    command: resolved.java,
+    args: ['-jar', fatJar],
+    shell: false,
+    env: resolved.env,
+    javaHome: resolved.javaHome,
+    javaMajor: resolved.major,
+    description: `java -jar ${path.relative(REPO_ROOT, fatJar) || fatJar}`,
   };
 }
 
@@ -199,23 +274,46 @@ function resolveGradleLaunch() {
   if (!fs.existsSync(wrapper)) {
     throw new Error(`Missing Gradle wrapper: ${wrapper}`);
   }
-  const javaHome = resolveJava17Home();
-  const env = { ...process.env };
-  if (javaHome) {
-    env.JAVA_HOME = javaHome;
-    env.PATH = `${path.join(javaHome, 'bin')}${path.delimiter}${env.PATH || ''}`;
-  }
+  const resolved = javaEnvAndBinary(resolveJavaHome({ minMajor: 17, maxMajor: 21 }));
   return {
+    mode: 'gradle',
+    usesGradle: true,
     command: wrapper,
     args: ['--no-daemon', '--console=plain', '-q', 'runLuaLanguageServer'],
     shell: process.platform === 'win32',
-    env,
-    javaHome: javaHome || env.JAVA_HOME || 'PATH java',
+    env: resolved.env,
+    javaHome: resolved.javaHome,
+    javaMajor: resolved.major,
+    description: process.platform === 'win32'
+      ? 'gradlew.bat --no-daemon --console=plain -q runLuaLanguageServer'
+      : './gradlew --no-daemon --console=plain -q runLuaLanguageServer',
   };
 }
 
 function resolveLspLaunch() {
-  return resolvePlainJavaLaunch() ?? resolveGradleLaunch();
+  return resolvePlainJavaClasspathLaunch() ?? resolveFatJarLaunch() ?? resolveGradleLaunch();
+}
+
+function describeConfiguredLaunch() {
+  if (process.env.LUA_PARSER_LSP_CLASSPATH_FILE && fs.existsSync(process.env.LUA_PARSER_LSP_CLASSPATH_FILE)) {
+    return {
+      usesGradle: false,
+      description: 'java -cp <LUA_PARSER_LSP_CLASSPATH_FILE contents>',
+    };
+  }
+  const fatJar = resolveFatJarPath();
+  if (fatJar) {
+    return {
+      usesGradle: false,
+      description: `java -jar ${path.relative(REPO_ROOT, fatJar) || fatJar}`,
+    };
+  }
+  return {
+    usesGradle: true,
+    description: process.platform === 'win32'
+      ? 'gradlew.bat --no-daemon --console=plain -q runLuaLanguageServer'
+      : './gradlew --no-daemon --console=plain -q runLuaLanguageServer',
+  };
 }
 
 /** Content-Length framed JSON-RPC reader from a stream. */
@@ -241,7 +339,6 @@ class LspFramer {
           if (m) len = Number(m[1]);
         }
         if (len == null) {
-          // skip garbage
           continue;
         }
         this.contentLength = len;
@@ -266,18 +363,6 @@ function frameMessage(obj) {
   return Buffer.concat([header, body]);
 }
 
-/**
- * Dex support (see README "Dex support"): the browser client pushes workspace
- * settings via workspace/didChangeConfiguration but only knows the
- * jvm.androidJar / jvm.importPrefixes / androlua.imports keys. The LSP also
- * reads the exact key "jvm.classpath" from those settings
- * (LuaWorkspaceService.parseWorkspaceMetadata -> JvmWorkspaceConfiguration,
- * entries accepted when DexLibraryMounter.isMountableDexLibrary passes), so the
- * bridge merges the demo's libs/classes.dex into every forwarded
- * didChangeConfiguration. Additive-only merge: a client-provided jvm.classpath
- * is preserved (the demo entry is appended when missing), and without the
- * fixture the message is forwarded untouched.
- */
 function injectDexClasspath(message) {
   const dexPath = resolveDexClasspath();
   if (!dexPath) return message;
@@ -297,7 +382,6 @@ function injectDexClasspath(message) {
         settings['jvm.classpath'] = [...current, dexPath];
       }
     } else if (typeof current === 'string') {
-      // The LSP parses string values as newline-separated entries.
       const entries = current.split('\n').map((entry) => entry.trim()).filter(Boolean);
       if (!entries.includes(dexPath)) {
         settings['jvm.classpath'] = [...entries, dexPath].join('\n');
@@ -319,6 +403,7 @@ function mime(filePath) {
 function apiInfo() {
   const androidJar = resolveAndroidJar();
   const demoDex = resolveDexClasspath();
+  const launchInfo = describeConfiguredLaunch();
   return {
     repoRoot: REPO_ROOT,
     workspaceDir: WORKSPACE_DIR,
@@ -329,11 +414,8 @@ function apiInfo() {
     demoDexPresent: !!(demoDex && fs.existsSync(demoDex)),
     sampleFiles: listWorkspaceFiles().map((f) => ({ name: f.name, uri: f.uri })),
     lspMain: 'io.github.dingyi222666.luaparser.lsp.LuaLanguageServerLauncherKt',
-    lspLaunch: process.env.LUA_PARSER_LSP_CLASSPATH_FILE
-      ? 'java -cp <LUA_PARSER_LSP_CLASSPATH_FILE contents> (remote-built distribution)'
-      : process.platform === 'win32'
-        ? 'gradlew.bat --no-daemon --console=plain -q runLuaLanguageServer'
-        : './gradlew --no-daemon --console=plain -q runLuaLanguageServer',
+    lspLaunch: launchInfo.description,
+    multiClient: !launchInfo.usesGradle,
     port: PORT,
     transport: 'websocket-json (one JSON-RPC object per message) → stdio Content-Length',
   };
@@ -378,13 +460,11 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, path: '/lsp', maxPayload: 4 * 1024 * 1024 });
 const lspChildren = new Set();
 
-function stopLspChild(child) {
-  if (!child || child.exitCode != null) return;
-  // Flag the shared session as dying BEFORE the graceful stop finishes so a racing
-  // reconnect can never join (or re-initialize) a child that is on its way out.
-  if (sharedLsp && sharedLsp.child === child) {
-    sharedLsp.shuttingDown = true;
-  }
+function stopLspChild(session) {
+  if (!session || !session.child) return;
+  session.shuttingDown = true;
+  const child = session.child;
+  if (child.exitCode != null) return;
   try {
     child.stdin.end();
   } catch { /* ignore */ }
@@ -396,33 +476,21 @@ function stopLspChild(child) {
   }, 10000);
   forceTimer.unref();
   killTimer.unref();
-  child.once('exit', () => clearTimeout(forceTimer));
+  child.once('exit', () => {
+    clearTimeout(forceTimer);
+    clearTimeout(killTimer);
+  });
 }
 
-// POLICY: a single active client owns the JVM LSP process. `gradlew
-// runLuaLanguageServer` holds the Gradle project lock for its whole runtime, so a
-// second concurrent spawn deadlocks until the first client disconnects — and sharing
-// one LSP across several browser tabs would need full JSON-RPC id muxing because every
-// tab starts its ids at 1 (unrewritten responses would hand tab A tab B's results).
-// Full muxing was rejected as both more code and less robust; instead, additional
-// connections receive a `$/bridge` "busy" status and a closed socket. The child stops
-// when its owning client disconnects; `shuttingDown` (set in stopLspChild / 'exit')
-// keeps a reconnecting client out of the dying child during the graceful-stop window.
-let sharedLsp = null;
-
-function sendToClient(msg) {
-  if (!sharedLsp || !sharedLsp.client) return;
-  if (sharedLsp.client.readyState !== sharedLsp.client.OPEN) return;
-  sharedLsp.client.send(JSON.stringify(msg));
-}
+// Gradle mode (`gradlew runLuaLanguageServer`) holds the Gradle project lock for
+// its lifetime, so only one client can own a Gradle-launched child at a time.
+// Fat-jar (`java -jar`) and classpath (`java -cp`) modes have no project lock,
+// so each WebSocket client receives its own dedicated LSP child process.
+let gradleSession = null;
 
 function sendBridgeStatus(client, type, message, extra = {}) {
   if (!client || client.readyState !== client.OPEN) return;
   client.send(JSON.stringify({ jsonrpc: '2.0', method: '$/bridge', params: { type, message, ...extra } }));
-}
-
-function bridgeStatus(type, message, extra = {}) {
-  sendBridgeStatus(sharedLsp && sharedLsp.client, type, message, extra);
 }
 
 wss.on('connection', (ws) => {
@@ -430,21 +498,31 @@ wss.on('connection', (ws) => {
 
   const sendStatus = (type, message, extra = {}) => sendBridgeStatus(ws, type, message, extra);
 
-  if (sharedLsp) {
-    const ownerConnected = sharedLsp.client && sharedLsp.client.readyState === sharedLsp.client.OPEN;
+  let launch;
+  try {
+    launch = resolveLspLaunch();
+  } catch (e) {
+    console.error('[bridge] failed to resolve LSP launch', e);
+    sendStatus('error', String(e.message || e));
+    ws.close();
+    return;
+  }
+
+  if (launch.usesGradle && gradleSession) {
+    const ownerConnected = gradleSession.client && gradleSession.client.readyState === gradleSession.client.OPEN;
     sendStatus(
       'busy',
       ownerConnected
-        ? 'Another editor holds the language server; this tab cannot attach'
+        ? 'Another editor holds the Gradle-launched language server; build ./gradlew lspFatJar for multi-tab support'
         : 'Language server is shutting down; reconnect in a moment'
     );
     ws.close();
     return;
   }
 
+  let session;
   try {
-    const launch = resolveLspLaunch();
-    console.log('[bridge] JDK 17:', launch.javaHome);
+    console.log(`[bridge] JDK ${launch.javaMajor ?? '?'}:`, launch.javaHome);
     console.log('[bridge] spawn', launch.command, ...launch.args);
     const child = spawn(launch.command, launch.args, {
       cwd: REPO_ROOT,
@@ -452,10 +530,12 @@ wss.on('connection', (ws) => {
       shell: launch.shell,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    lspChildren.add(child);
-    sharedLsp = { child, client: ws, framer: new LspFramer(), shuttingDown: false };
-    // A pending stdin write can complete (EPIPE) after the JVM LSP exits; without an
-    // 'error' listener Node treats it as fatal.
+    session = { child, client: ws, framer: new LspFramer(), shuttingDown: false, usesGradle: launch.usesGradle };
+    lspChildren.add(session);
+    if (launch.usesGradle) {
+      gradleSession = session;
+    }
+
     child.stdin.on('error', (error) => {
       console.error('[bridge] lsp stdin error', error.code || error.message);
     });
@@ -466,43 +546,43 @@ wss.on('connection', (ws) => {
       console.error('[bridge] lsp stderr error', error.code || error.message);
     });
     child.once('spawn', () => {
-      bridgeStatus('spawn', 'Gradle LSP task started', { pid: child.pid });
+      sendBridgeStatus(session.client, 'spawn', `LSP started (${launch.mode})`, { pid: child.pid });
     });
     child.once('error', (error) => {
-      console.error('[bridge] failed to start Gradle LSP task', error);
-      bridgeStatus('error', String(error.message || error));
+      console.error('[bridge] failed to start LSP process', error);
+      sendBridgeStatus(session.client, 'error', String(error.message || error));
       if (child.pid == null) {
-        // Never actually spawned (ENOENT and friends): release the single-client slot so
-        // a client retry spawns a fresh child instead of talking to a dead pipe.
-        lspChildren.delete(child);
-        if (sharedLsp && sharedLsp.child === child) sharedLsp = null;
-        for (const client of wss.clients) {
-          if (client.readyState === client.OPEN) client.close();
+        lspChildren.delete(session);
+        if (gradleSession === session) gradleSession = null;
+        if (session.client && session.client.readyState === session.client.OPEN) {
+          session.client.close();
         }
       }
     });
-    // Responses route ONLY to the owning socket — with one client there is exactly one
-    // id namespace, so no rewriting is needed and cross-tab result leaks are impossible.
     child.stdout.on('data', (chunk) => {
-      for (const msg of sharedLsp.framer.push(chunk)) {
-        sendToClient(msg);
+      const client = session.client;
+      if (!client || client.readyState !== client.OPEN) return;
+      for (const msg of session.framer.push(chunk)) {
+        if (client.readyState === client.OPEN) {
+          client.send(JSON.stringify(msg));
+        }
       }
     });
     child.stderr.on('data', (chunk) => {
       const text = chunk.toString('utf8');
       process.stderr.write('[lsp-stderr] ' + text);
-      bridgeStatus('stderr', text.slice(0, 2000));
+      sendBridgeStatus(session.client, 'stderr', text.slice(0, 2000));
     });
     child.on('exit', (code, signal) => {
-      lspChildren.delete(child);
+      lspChildren.delete(session);
       console.log('[bridge] lsp exit', code, signal);
-      if (sharedLsp && sharedLsp.child === child) {
-        sharedLsp.shuttingDown = true;
-        bridgeStatus('exit', `LSP process exited code=${code} signal=${signal}`);
-        sharedLsp = null;
+      session.shuttingDown = true;
+      sendBridgeStatus(session.client, 'exit', `LSP process exited code=${code} signal=${signal}`);
+      if (gradleSession === session) {
+        gradleSession = null;
       }
-      for (const client of wss.clients) {
-        if (client.readyState === client.OPEN) client.close();
+      if (session.client && session.client.readyState === session.client.OPEN) {
+        session.client.close();
       }
     });
   } catch (e) {
@@ -512,19 +592,15 @@ wss.on('connection', (ws) => {
     return;
   }
 
-  const lsp = sharedLsp;
-
   ws.on('message', (data) => {
-    if (!lsp || lsp.shuttingDown || !lsp.child || !lsp.child.stdin.writable) return;
-    let text = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
+    if (!session || session.shuttingDown || !session.child || !session.child.stdin.writable) return;
+    const text = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
     try {
       const obj = JSON.parse(text);
-      lsp.child.stdin.write(frameMessage(injectDexClasspath(obj)));
+      session.child.stdin.write(frameMessage(injectDexClasspath(obj)));
     } catch {
-      // Never forward unparseable bytes: raw writes would desync the Content-Length
-      // framer and corrupt every subsequent message on the shared stream.
-      if (lsp.client) {
-        lsp.client.send(JSON.stringify({
+      if (session.client && session.client.readyState === session.client.OPEN) {
+        session.client.send(JSON.stringify({
           jsonrpc: '2.0', id: null,
           error: { code: -32700, message: 'Parse error: message is not valid JSON' },
         }));
@@ -533,10 +609,9 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    if (sharedLsp !== lsp) return;
-    if (lsp.client === ws) lsp.client = null;
-    console.log('[bridge] owning client disconnected; stopping LSP');
-    stopLspChild(lsp.child);
+    if (session.client === ws) session.client = null;
+    console.log('[bridge] client disconnected; stopping LSP');
+    stopLspChild(session);
   });
 });
 
@@ -552,6 +627,7 @@ process.once('SIGTERM', shutdownBridge);
 server.listen(PORT, '127.0.0.1', () => {
   const info = apiInfo();
   console.log(`[monaco-lsp-demo] http://127.0.0.1:${PORT}/`);
+  console.log(`[monaco-lsp-demo] launch: ${info.lspLaunch} (multiClient=${info.multiClient})`);
   console.log(`[monaco-lsp-demo] workspace: ${info.workspaceDir}`);
   console.log(`[monaco-lsp-demo] android.jar: ${info.androidJar} present=${info.androidJarPresent}`);
   console.log(`[monaco-lsp-demo] dex classpath: ${info.demoDex || '(none)'} present=${info.demoDexPresent}`);

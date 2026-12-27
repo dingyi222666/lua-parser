@@ -4,10 +4,13 @@ import io.github.dingyi222666.luaparser.parser.ast.node.*
 import io.github.dingyi222666.luaparser.parser.ast.visitor.ASTVisitor
 
 /** Checks block visibility and local lifetimes after forward labels are known. */
-internal class StrictJumpValidator : ASTVisitor<Unit> {
+internal class StrictJumpValidator(
+    private val disallowEnclosingShadowing: Boolean = false
+) : ASTVisitor<Unit> {
     private class Label(var locals: Set<BaseASTNode> = emptySet())
     private class Block(val parent: Block?) {
         val labels = mutableMapOf<String, Label>()
+        val declaredSoFar = mutableSetOf<String>()
     }
     private class Jump(val node: GotoStatement, val block: Block, val locals: Set<BaseASTNode>)
 
@@ -38,8 +41,18 @@ internal class StrictJumpValidator : ASTVisitor<Unit> {
         block = current
         locals = LinkedHashSet(enclosingLocals)
         node.statements.filterIsInstance<LabelStatement>().forEach { label ->
-            check(current.labels.put(label.identifier.name, Label()) == null) {
-                "duplicate label '${label.identifier.name}' at ${label.range.start}"
+            val labelName = label.identifier.name
+            if (disallowEnclosingShadowing) {
+                var ancestor = enclosingBlock
+                while (ancestor != null) {
+                    check(labelName !in ancestor.declaredSoFar) {
+                        "label '$labelName' already defined in enclosing block at ${label.range.start}"
+                    }
+                    ancestor = ancestor.parent
+                }
+            }
+            check(current.labels.put(labelName, Label()) == null) {
+                "duplicate label '$labelName' at ${label.range.start}"
             }
         }
         // A trailing label lies outside this block's locals, except in repeat
@@ -49,7 +62,9 @@ internal class StrictJumpValidator : ASTVisitor<Unit> {
         try {
             node.statements.forEachIndexed { index, statement ->
                 if (statement is LabelStatement) {
-                    current.labels.getValue(statement.identifier.name).locals =
+                    val labelName = statement.identifier.name
+                    current.declaredSoFar += labelName
+                    current.labels.getValue(labelName).locals =
                         if (index > lastExecutable && node.parent !is RepeatStatement) enclosingLocals.toSet()
                         else locals.toSet()
                 }

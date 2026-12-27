@@ -12,8 +12,11 @@ import io.github.dingyi222666.luaparser.semantic.model.SemanticAnalysisResult
 import io.github.dingyi222666.luaparser.semantic.model.SemanticAnalysisSummary
 import io.github.dingyi222666.luaparser.semantic.model.SemanticModel
 import io.github.dingyi222666.luaparser.semantic.model.SemanticModelBuilder
+import io.github.dingyi222666.luaparser.semantic.model.buildSemanticModelWithEvaluator
 import io.github.dingyi222666.luaparser.semantic.workspace.VirtualPath
+import io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceModuleGraph
 import io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceModuleResolver
+import io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceSnapshot
 import io.github.dingyi222666.luaparser.semantic.workspace.std.BuiltinOverlayLoader
 import io.github.dingyi222666.luaparser.semantic.workspace.std.BuiltinOverlaySnapshot
 import io.github.dingyi222666.luaparser.semantic.checker.LuaLayoutPropertySuggestion
@@ -82,11 +85,28 @@ class SemanticPipeline(
         // completion (the analysis checkpoint otherwise fires only inside type evaluation).
         effectiveContext.analysisCheckpoint()
         // CheckerPass is re-entered per call with a fresh expression checker; no pipeline-owned
-        // diagnostic buffer is retained between analyzes.
-        val checker = if (checkDiagnostics) checkerPass.check(chunk, resolvedBinder, effectiveContext)
-            else CheckerPassResult(resolvedBinder, emptyList())
-        effectiveContext.analysisCheckpoint()
-        val model = semanticModelBuilder.build(chunk, checker.binder, checker.diagnostics, effectiveContext)
+        // diagnostic buffer is retained between analyzes. When checking diagnostics, pass the
+        // warmed ExpressionTypeEvaluator directly into the published DefaultSemanticModel so
+        // subsequent hover/completion/reference queries reuse its cached expression & declaration
+        // types instead of starting from a cold evaluator.
+        val checker: CheckerPassResult
+        val model: SemanticModel
+        if (checkDiagnostics) {
+            val checked = checkerPass.checkWithEvaluator(chunk, resolvedBinder, effectiveContext)
+            checker = checked.result
+            effectiveContext.analysisCheckpoint()
+            model = buildSemanticModelWithEvaluator(
+                chunk = chunk,
+                binder = checker.binder,
+                diagnostics = checker.diagnostics,
+                context = effectiveContext,
+                evaluator = checked.evaluator
+            )
+        } else {
+            checker = CheckerPassResult(resolvedBinder, emptyList())
+            effectiveContext.analysisCheckpoint()
+            model = semanticModelBuilder.build(chunk, checker.binder, checker.diagnostics, effectiveContext)
+        }
 
         return SemanticPipelineSnapshot(
             chunk = chunk,
@@ -185,7 +205,17 @@ internal data class SemanticWorkspaceContext(
     val moduleResolutionPath: Set<VirtualPath> = emptySet(),
     /** Optional measurement hook; called only when an expression misses its type cache. */
     val onExpressionEvaluation: ((io.github.dingyi222666.luaparser.parser.ast.node.ExpressionNode) -> Unit)? = null,
-    val analysisCheckpoint: () -> Unit = {}
+    val analysisCheckpoint: () -> Unit = {},
+    // Finalized-snapshot ownership metadata attached when LuaWorkspaceEngine repoints
+    // analyzed documents onto the snapshot's shared final WorkspaceModuleResolver. Lets
+    // LuaWorkspaceQueryFacade verify and reuse that exact warmed resolver (including its
+    // `chunkFor` parse-cache hook) without ever picking up a stale resolver from an
+    // unaffected carried-over file or a snapshot with changed file/graph membership.
+    val workspaceResolverRevision: Long = 0L,
+    val workspaceResolverFileCount: Int = -1,
+    val workspaceResolverGraph: WorkspaceModuleGraph? = null,
+    val workspaceResolverExtraProviders: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>? = null,
+    val workspaceResolverBuiltinOverlay: BuiltinOverlaySnapshot? = null
 ) {
     fun withWorkspaceImportEffects(): SemanticWorkspaceContext {
         val path = currentPath ?: return this
@@ -227,6 +257,56 @@ internal data class SemanticWorkspaceContext(
             // Re-publish the surviving fallbacks so repeated re-pointing keeps the chain derivable.
             baseResolveImportedSymbol = fallbackResolveImportedSymbol,
             baseResolveImportTarget = fallbackResolveImportTarget
+        )
+    }
+
+    /**
+     * Lightweight resolver rebinding for unaffected documents carried over across an
+     * incremental workspace update. Because the dirty-set planner proved this document's
+     * inputs unchanged, [importedSymbols] is already authoritative — skip re-running
+     * `resolver.importedSymbolsFor` / `deferredDependencyGlobalNamesFor` and only rebind
+     * the resolver reference and its composed lookup closures onto the finalized snapshot's
+     * shared [WorkspaceModuleResolver].
+     */
+    fun withReboundResolver(
+        resolver: WorkspaceModuleResolver,
+        revision: Long,
+        fileCount: Int,
+        graph: WorkspaceModuleGraph,
+        extraProviders: Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>,
+        builtinOverlay: BuiltinOverlaySnapshot
+    ): SemanticWorkspaceContext {
+        val path = currentPath ?: return this
+        val activeImports = importedSymbols
+        val fallbackResolveImportedSymbol = baseResolveImportedSymbol ?: resolveImportedSymbol
+        val fallbackResolveImportTarget = baseResolveImportTarget ?: resolveImportTarget
+        return copy(
+            workspaceResolver = resolver,
+            resolveImportedSymbol = { name ->
+                activeImports[name]
+                    ?: resolver.importedSymbolFor(path, name)
+                    ?: fallbackResolveImportedSymbol?.invoke(name)
+            },
+            resolveImportTarget = { target ->
+                val activeTarget = resolver.importTargetSymbolFor(path, target)
+                val classType = activeTarget?.moduleType?.javaClassSurface()
+                if (classType != null && classType.staticMembers.isEmpty() &&
+                    classType.instanceMembers.isEmpty() && classType.constructors.isEmpty &&
+                    classType.superClass == null && classType.interfaces.isEmpty()
+                ) {
+                    fallbackResolveImportTarget?.invoke(classType.javaName.binaryName) ?: activeTarget
+                } else {
+                    activeTarget ?: fallbackResolveImportTarget?.invoke(target)
+                        ?: resolver.importTargetSymbol(target)
+                }
+            },
+            baseResolveImportedSymbol = fallbackResolveImportedSymbol,
+            baseResolveImportTarget = fallbackResolveImportTarget,
+            workspaceResolverRevision = revision,
+            workspaceResolverFileCount = fileCount,
+            workspaceResolverGraph = graph,
+            workspaceResolverExtraProviders = extraProviders,
+            workspaceResolverBuiltinOverlay = builtinOverlay
         )
     }
 }

@@ -44,6 +44,7 @@ object TypeSyntaxParser {
             private set
 
         private var allowBoundaryStop: Boolean = false
+        private var groupingDepth: Int = 0
 
         fun parse(requireEof: Boolean, allowBoundaryStop: Boolean = false): TypeSyntax {
             this.allowBoundaryStop = allowBoundaryStop
@@ -64,65 +65,119 @@ object TypeSyntaxParser {
             return if (allowMultiReturn) {
                 parseMultiReturnType(allowPostfixVararg)
             } else {
-                parseUnionType(allowPostfixVararg)
+                parseUnionType(allowPostfixVararg, allowFunctionMultiReturn = false)
             }
         }
 
         private fun parseMultiReturnType(allowPostfixVararg: Boolean): TypeSyntax {
-            val types = mutableListOf(parseUnionType(allowPostfixVararg))
+            val types = mutableListOf(parseUnionType(allowPostfixVararg, allowFunctionMultiReturn = true))
             while (true) {
                 skipWhitespace()
                 val checkpoint = currentIndex
                 if (!match(',')) {
                     break
                 }
-                if (allowBoundaryStop && !canParseContinuation { parseUnionType(allowPostfixVararg) }) {
+                if (allowBoundaryStop && !canParseContinuation { parseUnionType(allowPostfixVararg, allowFunctionMultiReturn = true) }) {
                     currentIndex = checkpoint
                     break
                 }
-                types.add(parseUnionType(allowPostfixVararg))
+                types.add(parseUnionType(allowPostfixVararg, allowFunctionMultiReturn = true))
             }
             return if (types.size == 1) types[0] else MultiReturnTypeSyntax(types)
         }
 
-        private fun parseUnionType(allowPostfixVararg: Boolean): TypeSyntax {
-            val options = mutableListOf(parseIntersectionType(allowPostfixVararg))
+        private fun parseUnionType(
+            allowPostfixVararg: Boolean,
+            allowFunctionMultiReturn: Boolean = true
+        ): TypeSyntax {
+            val options = mutableListOf(parseIntersectionType(allowPostfixVararg, allowFunctionMultiReturn))
             while (true) {
                 skipWhitespace()
                 val checkpoint = currentIndex
                 if (!match('|')) {
                     break
                 }
-                if (allowBoundaryStop && !canParseContinuation { parseIntersectionType(allowPostfixVararg) }) {
+                if (allowBoundaryStop && !canParseContinuation { parseIntersectionType(allowPostfixVararg, allowFunctionMultiReturn) }) {
                     currentIndex = checkpoint
                     break
                 }
-                options.add(parseIntersectionType(allowPostfixVararg))
+                options.add(parseIntersectionType(allowPostfixVararg, allowFunctionMultiReturn))
             }
             return if (options.size == 1) options[0] else UnionTypeSyntax(options)
         }
 
-        private fun parseIntersectionType(allowPostfixVararg: Boolean): TypeSyntax {
-            val types = mutableListOf(parsePostfixType(allowPostfixVararg))
+        private fun parseIntersectionType(
+            allowPostfixVararg: Boolean,
+            allowFunctionMultiReturn: Boolean = true
+        ): TypeSyntax {
+            val types = mutableListOf(parseSubtractionType(allowPostfixVararg, allowFunctionMultiReturn))
             while (true) {
                 skipWhitespace()
                 val checkpoint = currentIndex
                 if (!match('&')) {
                     break
                 }
-                if (allowBoundaryStop && !canParseContinuation { parsePostfixType(allowPostfixVararg) }) {
+                if (allowBoundaryStop && !canParseContinuation { parseSubtractionType(allowPostfixVararg, allowFunctionMultiReturn) }) {
                     currentIndex = checkpoint
                     break
                 }
-                types.add(parsePostfixType(allowPostfixVararg))
+                types.add(parseSubtractionType(allowPostfixVararg, allowFunctionMultiReturn))
             }
             return if (types.size == 1) types[0] else IntersectionTypeSyntax(types)
         }
 
-        private fun parsePostfixType(allowPostfixVararg: Boolean): TypeSyntax {
-            var current = parsePrimaryType()
+        private fun parseSubtractionType(
+            allowPostfixVararg: Boolean,
+            allowFunctionMultiReturn: Boolean = true
+        ): TypeSyntax {
+            var current = parsePostfixType(allowPostfixVararg, allowFunctionMultiReturn)
+            while (true) {
+                skipWhitespace()
+                if (peek() != '-' || peek(1) == '-') {
+                    break
+                }
+                val checkpoint = currentIndex
+                advance()
+                if (allowBoundaryStop) {
+                    // At top level in doc comments (`---@param x string - description`),
+                    // a hyphen can introduce prose. Only consume `-` at depth 0 when the
+                    // RHS is an unmistakable type-subtraction literal/keyword (`nil`,
+                    // `false`, `true`, quoted/numeric literal, or grouped type) AND ends
+                    // at a valid type boundary. Inside `(...)`/`<...>`/`[...]`/`{...}`,
+                    // any valid continuation type is accepted.
+                    val allowedAtTopLevel = groupingDepth > 0 || isUnambiguousSubtractionRhsAhead()
+                    if (!allowedAtTopLevel || !canParseContinuation { parsePostfixType(allowPostfixVararg, allowFunctionMultiReturn) }) {
+                        currentIndex = checkpoint
+                        break
+                    }
+                }
+                current = SubtractionTypeSyntax(current, parsePostfixType(allowPostfixVararg, allowFunctionMultiReturn))
+            }
+            return current
+        }
+
+        private fun isUnambiguousSubtractionRhsAhead(): Boolean {
+            val checkpoint = currentIndex
+            skipWhitespace()
+            val ch = peek()
+            val result = when {
+                ch == null -> false
+                ch == '(' || ch == '\'' || ch == '"' || ch.isDigit() -> true
+                peekKeyword("nil") || peekKeyword("false") || peekKeyword("true") -> true
+                else -> false
+            }
+            currentIndex = checkpoint
+            return result
+        }
+
+        private fun parsePostfixType(
+            allowPostfixVararg: Boolean,
+            allowFunctionMultiReturn: Boolean = true
+        ): TypeSyntax {
+            var current = parsePrimaryType(allowFunctionMultiReturn)
 
             while (true) {
+                val beforeWhitespace = currentIndex
                 skipWhitespace()
                 current = when {
                     current is NamedTypeSyntax && peek() == '<' -> parseGenericOrIndexTableType(current)
@@ -131,13 +186,27 @@ object TypeSyntaxParser {
                         VarargTypeSyntax(current)
                     }
                     match('[', ']') -> ArrayTypeSyntax(current)
+                    currentIndex == beforeWhitespace && peek() == '[' -> parseIndexedAccessType(current)
                     match('?') -> NullableTypeSyntax(current)
                     else -> return current
                 }
             }
         }
 
-        private fun parsePrimaryType(): TypeSyntax {
+        private fun parseIndexedAccessType(baseType: TypeSyntax): TypeSyntax {
+            consume('[', "Expected '[' to start indexed access type")
+            groupingDepth++
+            return try {
+                val indexType = parseType(allowMultiReturn = false)
+                skipWhitespace()
+                consume(']', "Expected ']' to close indexed access type")
+                IndexedAccessTypeSyntax(baseType, indexType)
+            } finally {
+                groupingDepth--
+            }
+        }
+
+        private fun parsePrimaryType(allowFunctionMultiReturn: Boolean = true): TypeSyntax {
             skipWhitespace()
 
             if (isAtEnd()) {
@@ -145,16 +214,23 @@ object TypeSyntaxParser {
             }
 
             return when {
-                peekKeyword("fun") -> parseFunctionType()
+                isAsyncFunctionStart() -> parseAsyncFunctionType(allowFunctionMultiReturn)
+                peekKeyword("fun") -> parseFunctionType(isAsync = false, allowFunctionMultiReturn = allowFunctionMultiReturn)
+                isKeyOfStart() -> parseKeyOfType()
                 peek() == '{' -> parseObjectType()
                 peek() == '[' -> parseTupleType()
-                startsWith("...") -> fail("Use postfix vararg syntax like 'T...'")
+                startsWith("...") -> parseBareOrRejectPrefixVararg()
                 peek() == '(' -> {
                     advance()
-                    val inner = parseType()
-                    skipWhitespace()
-                    consume(')', "Expected ')' to close grouped type")
-                    inner
+                    groupingDepth++
+                    try {
+                        val inner = parseType()
+                        skipWhitespace()
+                        consume(')', "Expected ')' to close grouped type")
+                        inner
+                    } finally {
+                        groupingDepth--
+                    }
                 }
 
                 peek() == '\'' || peek() == '"' -> LiteralTypeSyntax(parseQuotedText())
@@ -163,47 +239,180 @@ object TypeSyntaxParser {
             }
         }
 
-        private fun parseFunctionType(): TypeSyntax {
+        private fun isAsyncFunctionStart(): Boolean {
+            if (!peekKeyword("async")) return false
+            val checkpoint = currentIndex
+            currentIndex += 5
+            skipWhitespace()
+            if (peek() == '[') {
+                advance()
+                var depth = 1
+                while (!isAtEnd() && depth > 0) {
+                    when (advance()) {
+                        '[' -> depth++
+                        ']' -> depth--
+                    }
+                }
+            }
+            val isFun = peekKeyword("fun")
+            currentIndex = checkpoint
+            return isFun
+        }
+
+        private fun parseAsyncFunctionType(allowFunctionMultiReturn: Boolean = true): TypeSyntax {
+            consumeKeyword("async")
+            skipWhitespace()
+            if (peek() == '[') {
+                advance()
+                var depth = 1
+                while (!isAtEnd() && depth > 0) {
+                    when (advance()) {
+                        '[' -> depth++
+                        ']' -> depth--
+                    }
+                }
+            }
+            return parseFunctionType(isAsync = true, allowFunctionMultiReturn = allowFunctionMultiReturn)
+        }
+
+        private fun isKeyOfStart(): Boolean {
+            if (!peekKeyword("keyof")) return false
+            val checkpoint = currentIndex
+            currentIndex += 5
+            val hasOperand = isTypeStartAhead()
+            currentIndex = checkpoint
+            return hasOperand
+        }
+
+        private fun parseKeyOfType(): TypeSyntax {
+            consumeKeyword("keyof")
+            return KeyOfTypeSyntax(parsePostfixType(allowPostfixVararg = false))
+        }
+
+        private fun parseBareOrRejectPrefixVararg(): TypeSyntax {
+            val checkpoint = currentIndex
+            consumeText("...", "Expected '...'")
+            skipWhitespace()
+            val boundary = isValidContinuationBoundary()
+            if (boundary) {
+                return VarargTypeSyntax(NamedTypeSyntax("any"))
+            }
+            // Inside grouped contexts such as `(true, ...R)` or `(...Lua.LocalValue)`, accept
+            // LuaLS prefix spread syntax while keeping top-level `...string` rejected per contract.
+            if (groupingDepth > 0) {
+                return VarargTypeSyntax(parsePostfixType(allowPostfixVararg = false, allowFunctionMultiReturn = false))
+            }
+            currentIndex = checkpoint
+            fail("Use postfix vararg syntax like 'T...'")
+        }
+
+        private fun parseFunctionType(
+            isAsync: Boolean = false,
+            allowFunctionMultiReturn: Boolean = true
+        ): TypeSyntax {
             consumeKeyword("fun")
             skipWhitespace()
             val typeParameters = if (peek() == '<') parseTypeParameters() else emptyList()
             consume('(', "Expected '(' to start function parameter list")
-            val parameters = parseFunctionParameters()
+            groupingDepth++
+            val parameters = try {
+                parseFunctionParameters()
+            } finally {
+                groupingDepth--
+            }
             consume(')', EXPECTED_RPAREN_TO_CLOSE_FUNCTION_PARAMS)
             // The return annotation is optional: `fun(message: any)` is idiomatic in the
             // AndroLua/EmmyLua corpus and means "returns no values".
             val returnType = if (match(':')) {
-                parseType(allowMultiReturn = true)
+                if (allowFunctionMultiReturn) {
+                    parseFunctionReturnType()
+                } else {
+                    parseFunctionReturnItem(allowFunctionMultiReturn = false)
+                }
             } else {
                 NamedTypeSyntax("void")
             }
             return FunctionTypeSyntax(
                 parameters = parameters,
                 returnType = returnType,
-                typeParameters = typeParameters
+                typeParameters = typeParameters,
+                isAsync = isAsync
             )
+        }
+
+        private fun parseFunctionReturnType(): TypeSyntax {
+            val types = mutableListOf(parseFunctionReturnItem(allowFunctionMultiReturn = true))
+            while (true) {
+                skipWhitespace()
+                val checkpoint = currentIndex
+                if (!match(',')) {
+                    break
+                }
+                if (allowBoundaryStop && !canParseContinuation { parseFunctionReturnItem(allowFunctionMultiReturn = true) }) {
+                    currentIndex = checkpoint
+                    break
+                }
+                types.add(parseFunctionReturnItem(allowFunctionMultiReturn = true))
+            }
+            return if (types.size == 1) types[0] else MultiReturnTypeSyntax(types)
+        }
+
+        private fun parseFunctionReturnItem(allowFunctionMultiReturn: Boolean = true): TypeSyntax {
+            skipWhitespace()
+            // Named return slot in EmmyLua/LuaLS: `fun(): x: number, y: boolean`
+            val checkpoint = currentIndex
+            if (isIdentifierStart(peek())) {
+                parseIdentifier()
+                skipWhitespace()
+                if (match(':')) {
+                    return parseUnionType(allowPostfixVararg = true, allowFunctionMultiReturn = allowFunctionMultiReturn)
+                }
+                currentIndex = checkpoint
+            }
+            return parseUnionType(allowPostfixVararg = true, allowFunctionMultiReturn = allowFunctionMultiReturn)
         }
 
         private fun parseTypeParameters(): List<TypeParameterSyntax> {
             consume('<', "Expected '<' to start type parameter list")
-            val parameters = mutableListOf<TypeParameterSyntax>()
-            skipWhitespace()
-
-            if (match('>')) {
-                return parameters
-            }
-
-            while (true) {
-                val name = parseIdentifier()
+            groupingDepth++
+            try {
+                val parameters = mutableListOf<TypeParameterSyntax>()
                 skipWhitespace()
-                    val constraint = if (match(':')) parseType(allowMultiReturn = false) else null
-                parameters.add(TypeParameterSyntax(name = name, constraint = constraint))
-                skipWhitespace()
-                when {
-                    match('>') -> return parameters
-                    match(',') -> continue
-                    else -> fail("Expected ',' or '>' in type parameter list")
+
+                if (match('>')) {
+                    return parameters
                 }
+
+                while (true) {
+                    skipWhitespace()
+                    val vararg = if (startsWith("...")) {
+                        consumeText("...", EXPECTED_VARARG_ELLIPSIS)
+                        true
+                    } else {
+                        false
+                    }
+                    val name = parseIdentifier()
+                    skipWhitespace()
+                    val constraint = if (match(':')) parseType(allowMultiReturn = false) else null
+                    skipWhitespace()
+                    val defaultType = if (match('=')) parseType(allowMultiReturn = false) else null
+                    parameters.add(
+                        TypeParameterSyntax(
+                            name = name,
+                            constraint = constraint,
+                            defaultType = defaultType,
+                            vararg = vararg
+                        )
+                    )
+                    skipWhitespace()
+                    when {
+                        match('>') -> return parameters
+                        match(',') -> continue
+                        else -> fail("Expected ',' or '>' in type parameter list")
+                    }
+                }
+            } finally {
+                groupingDepth--
             }
         }
 
@@ -231,15 +440,25 @@ object TypeSyntaxParser {
 
         private fun parseFunctionParameter(): FunctionParameterSyntax {
             skipWhitespace()
-            // Prefix vararg parameter: `fun(...)` / `fun(...: any)`. The postfix `T...` spelling
-            // below is the canonical one, but EmmyLua-style docs use the prefix form.
+            // Skip LuaLS parameter attribute annotations like `(readonly) v: table` or `(mutable) list: T[]`.
+            skipParameterAttributes()
+            // Prefix vararg parameter: `fun(...)` / `fun(...: any)` / `fun(...P)`. The postfix `T...` spelling
+            // below is the canonical one, but EmmyLua/LuaLS docs use the prefix form.
             if (startsWith("...")) {
                 consumeText("...", EXPECTED_VARARG_ELLIPSIS)
                 skipWhitespace()
-                val type = if (match(':')) {
-                    parseType(allowMultiReturn = false, allowPostfixVararg = false)
-                } else {
-                    NamedTypeSyntax("any")
+                val type = when {
+                    match(':') -> parseType(allowMultiReturn = false, allowPostfixVararg = false)
+                    isIdentifierStart(peek()) -> {
+                        val packName = parseIdentifier()
+                        skipWhitespace()
+                        if (match(':')) {
+                            parseType(allowMultiReturn = false, allowPostfixVararg = false)
+                        } else {
+                            NamedTypeSyntax(packName)
+                        }
+                    }
+                    else -> NamedTypeSyntax("any")
                 }
                 return FunctionParameterSyntax(name = null, type = type, vararg = true)
             }
@@ -273,30 +492,66 @@ object TypeSyntaxParser {
             return FunctionParameterSyntax(name = null, type = type, vararg = vararg)
         }
 
-        private fun parseObjectType(): TypeSyntax {
-            consume('{', "Expected '{' to start object type")
-            val fields = mutableListOf<ObjectFieldSyntax>()
-            val indexers = mutableListOf<ObjectIndexerSyntax>()
-            skipWhitespace()
-
-            if (match('}')) {
-                return ObjectTypeSyntax()
-            }
-
+        private fun skipParameterAttributes() {
             while (true) {
                 skipWhitespace()
-                if (peek() == '[') {
-                    indexers.add(parseObjectIndexer())
-                } else {
-                    fields.add(parseObjectField())
+                if (peek() != '(') return
+                val checkpoint = currentIndex
+                advance()
+                skipWhitespace()
+                if (!isIdentifierStart(peek())) {
+                    currentIndex = checkpoint
+                    return
+                }
+                parseIdentifier()
+                skipWhitespace()
+                if (!match(')')) {
+                    currentIndex = checkpoint
+                    return
+                }
+                skipWhitespace()
+                val next = peek()
+                // Only accept as attribute if followed by a parameter start (another attr, vararg, or identifier)
+                val looksLikeParamStart = next == '(' || startsWith("...") || isIdentifierStart(next)
+                if (!looksLikeParamStart) {
+                    currentIndex = checkpoint
+                    return
+                }
+            }
+        }
+
+        private fun parseObjectType(): TypeSyntax {
+            consume('{', "Expected '{' to start object type")
+            groupingDepth++
+            try {
+                val fields = mutableListOf<ObjectFieldSyntax>()
+                val indexers = mutableListOf<ObjectIndexerSyntax>()
+                skipWhitespace()
+
+                if (match('}')) {
+                    return ObjectTypeSyntax()
                 }
 
-                skipWhitespace()
-                when {
-                    match('}') -> return ObjectTypeSyntax(fields = fields, indexers = indexers)
-                    match(',') || match(';') -> continue
-                    else -> fail("Expected ',' or '}' in object type")
+                while (true) {
+                    skipWhitespace()
+                    if (match('}')) {
+                        return ObjectTypeSyntax(fields = fields, indexers = indexers)
+                    }
+                    if (peek() == '[') {
+                        indexers.add(parseObjectIndexer())
+                    } else {
+                        fields.add(parseObjectField())
+                    }
+
+                    skipWhitespace()
+                    when {
+                        match('}') -> return ObjectTypeSyntax(fields = fields, indexers = indexers)
+                        match(',') || match(';') -> continue
+                        else -> fail("Expected ',' or '}' in object type")
+                    }
                 }
+            } finally {
+                groupingDepth--
             }
         }
 
@@ -341,20 +596,29 @@ object TypeSyntaxParser {
 
         private fun parseTupleType(): TypeSyntax {
             consume('[', "Expected '[' to start tuple type")
-            val elements = mutableListOf<TypeSyntax>()
-            skipWhitespace()
-            if (match(']')) {
-                return TupleTypeSyntax(elements)
-            }
-
-            while (true) {
-                elements.add(parseType(allowMultiReturn = false))
+            groupingDepth++
+            try {
+                val elements = mutableListOf<TypeSyntax>()
                 skipWhitespace()
-                when {
-                    match(']') -> return TupleTypeSyntax(elements)
-                    match(',') -> continue
-                    else -> fail("Expected ',' or ']' in tuple type")
+                if (match(']')) {
+                    return TupleTypeSyntax(elements)
                 }
+
+                while (true) {
+                    skipWhitespace()
+                    if (match(']')) {
+                        return TupleTypeSyntax(elements)
+                    }
+                    elements.add(parseType(allowMultiReturn = false))
+                    skipWhitespace()
+                    when {
+                        match(']') -> return TupleTypeSyntax(elements)
+                        match(',') -> continue
+                        else -> fail("Expected ',' or ']' in tuple type")
+                    }
+                }
+            } finally {
+                groupingDepth--
             }
         }
 
@@ -368,34 +632,39 @@ object TypeSyntaxParser {
 
         private fun parseTypeArguments(): List<TypeSyntax> {
             consume('<', "Expected '<' to start generic argument list")
-            val arguments = mutableListOf<TypeSyntax>()
-            skipWhitespace()
-
-            if (peek() == '>') {
-                advance()
-                return arguments
-            }
-
-            while (true) {
-                if (isAtEnd()) {
-                    fail(EXPECTED_GT_TO_CLOSE_GENERIC_ARGS)
-                }
-
-                arguments.add(parseType(allowMultiReturn = false))
+            groupingDepth++
+            try {
+                val arguments = mutableListOf<TypeSyntax>()
                 skipWhitespace()
 
-                when {
-                    match('>') -> return arguments
-                    isAtEnd() -> fail(EXPECTED_GT_TO_CLOSE_GENERIC_ARGS)
-                    match(',') -> {
-                        skipWhitespace()
-                        if (isAtEnd()) {
-                            fail(EXPECTED_GT_TO_CLOSE_GENERIC_ARGS)
-                        }
+                if (peek() == '>') {
+                    advance()
+                    return arguments
+                }
+
+                while (true) {
+                    if (isAtEnd()) {
+                        fail(EXPECTED_GT_TO_CLOSE_GENERIC_ARGS)
                     }
 
-                    else -> fail("Expected ',' or '>' in type list")
+                    arguments.add(parseType(allowMultiReturn = false))
+                    skipWhitespace()
+
+                    when {
+                        match('>') -> return arguments
+                        isAtEnd() -> fail(EXPECTED_GT_TO_CLOSE_GENERIC_ARGS)
+                        match(',') -> {
+                            skipWhitespace()
+                            if (isAtEnd()) {
+                                fail(EXPECTED_GT_TO_CLOSE_GENERIC_ARGS)
+                            }
+                        }
+
+                        else -> fail("Expected ',' or '>' in type list")
+                    }
                 }
+            } finally {
+                groupingDepth--
             }
         }
 
@@ -429,14 +698,26 @@ object TypeSyntaxParser {
         private fun isTypeStartAhead(): Boolean {
             val checkpoint = currentIndex
             skipWhitespace()
+            val ch = peek()
             val result = when {
-                isAtEnd() -> false
-                startsWith("...") -> false
+                ch == null -> false
+                startsWith("...") -> {
+                    if (groupingDepth > 0) {
+                        true
+                    } else {
+                        val saved = currentIndex
+                        currentIndex += 3
+                        skipWhitespace()
+                        val isBare = isValidContinuationBoundary()
+                        currentIndex = saved
+                        isBare
+                    }
+                }
                 peekKeyword("fun") -> true
-                peek() in listOf('{', '[', '(', '\'', '"') -> true
-                peek()?.isDigit() == true -> true
-                peek() == '-' && peek(1)?.isDigit() == true -> true
-                isIdentifierStart(peek()) -> true
+                ch == '{' || ch == '[' || ch == '(' || ch == '\'' || ch == '"' -> true
+                ch.isDigit() -> true
+                ch == '-' && peek(1)?.isDigit() == true -> true
+                isIdentifierStart(ch) -> true
                 else -> false
             }
             currentIndex = checkpoint
@@ -471,7 +752,10 @@ object TypeSyntaxParser {
 
         private fun isValidContinuationBoundary(): Boolean {
             val boundary = peek() ?: return true
-            if (boundary in listOf(',', '|', '&', ')', ']', '}', '>')) {
+            if (boundary == ',' || boundary == '|' || boundary == '&' ||
+                boundary == ')' || boundary == ']' || boundary == '}' ||
+                boundary == '>' || boundary == '#'
+            ) {
                 return true
             }
             // Lua line comment starts a non-type tail after a complete arm.

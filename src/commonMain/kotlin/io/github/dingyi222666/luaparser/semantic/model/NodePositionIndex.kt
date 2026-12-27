@@ -7,6 +7,7 @@ import io.github.dingyi222666.luaparser.parser.ast.node.Identifier
 import io.github.dingyi222666.luaparser.parser.ast.node.MemberExpression
 import io.github.dingyi222666.luaparser.parser.ast.node.Position
 import io.github.dingyi222666.luaparser.parser.ast.node.Range
+import io.github.dingyi222666.luaparser.parser.ast.node.safeParent
 import io.github.dingyi222666.luaparser.parser.ast.visitor.ASTVisitor
 import io.github.dingyi222666.luaparser.semantic.binder.comparePositions
 import io.github.dingyi222666.luaparser.semantic.binder.compareRangeSpecificity
@@ -20,23 +21,38 @@ internal class NodePositionIndex(root: BaseASTNode) {
         val order: Int
     )
 
-    private val entries: List<Entry>
+    // Partition entries into single-line buckets indexed directly by 1-based line number
+    // plus a small multiline list (Chunk, Block, Function, If, Table, etc.). Queries check
+    // only the target line's bucket + multiline spans covering that line: O(k_line + k_multi)
+    // instead of O(N_nodes), while preserving identical compareEntries tie-breaking.
+    private val singleLineByLine: Array<List<Entry>?>
+    private val multiLineEntries: List<Entry>
     val memberExpressions: List<MemberExpression>
     val identifiers: List<Identifier>
 
     init {
-        val collected = mutableListOf<Entry>()
+        val singleLineRaw = mutableListOf<Entry>()
+        val multiLineRaw = mutableListOf<Entry>()
         val collectedMembers = mutableListOf<MemberExpression>()
         val collectedIdentifiers = mutableListOf<Identifier>()
+        var maxSingleLine = 0
         val startNode = when (root) {
-            is BlockNode -> runCatching { root.parent }.getOrNull() as? ChunkNode ?: root
+            is BlockNode -> root.safeParent as? ChunkNode ?: root
             else -> root
         }
 
         var order = 0
         fun record(node: BaseASTNode) {
-            if (isValidNonEmptyRange(node.range)) {
-                collected += Entry(node = node, range = node.range, order = order++)
+            val range = node.range
+            if (isValidNonEmptyRange(range)) {
+                val entry = Entry(node = node, range = range, order = order++)
+                val startLine = range.start.line
+                if (startLine == range.end.line && startLine in 1..MAX_LINE_ARRAY_INDEX) {
+                    singleLineRaw += entry
+                    if (startLine > maxSingleLine) maxSingleLine = startLine
+                } else {
+                    multiLineRaw += entry
+                }
             }
         }
         val visitor = object : ASTVisitor<Unit> {
@@ -83,20 +99,48 @@ internal class NodePositionIndex(root: BaseASTNode) {
             else -> record(startNode)
         }
 
-        // Keep AST entries in traversal order. Sorting every node by range made
-        // the first completion pay an O(n log n) cost before it even inspected
-        // the caret. Queries below sort only the small set of nodes enclosing
-        // the requested position.
-        entries = collected
+        val buckets = arrayOfNulls<MutableList<Entry>>(maxSingleLine + 1)
+        for (i in 0 until singleLineRaw.size) {
+            val entry = singleLineRaw[i]
+            val line = entry.range.start.line
+            var bucket = buckets[line]
+            if (bucket == null) {
+                bucket = ArrayList(4)
+                buckets[line] = bucket
+            }
+            bucket.add(entry)
+        }
+        @Suppress("UNCHECKED_CAST")
+        singleLineByLine = buckets as Array<List<Entry>?>
+        multiLineEntries = multiLineRaw
         memberExpressions = collectedMembers
         identifiers = collectedIdentifiers
     }
 
     fun findInnermost(position: Position): BaseASTNode? {
         var best: Entry? = null
-        entries.forEach { entry ->
-            if (isPositionWithin(entry.range.start, entry.range.end, position) &&
-                (best == null || compareEntries(entry, best!!) < 0)
+        val targetLine = position.line
+        if (targetLine in 1 until singleLineByLine.size) {
+            val lineEntries = singleLineByLine[targetLine]
+            if (lineEntries != null) {
+                for (i in 0 until lineEntries.size) {
+                    val entry = lineEntries[i]
+                    if (isPositionWithin(entry.range.start, entry.range.end, position) &&
+                        (best == null || compareEntries(entry, best) < 0)
+                    ) {
+                        best = entry
+                    }
+                }
+            }
+        }
+        for (i in 0 until multiLineEntries.size) {
+            val entry = multiLineEntries[i]
+            val range = entry.range
+            if (targetLine < range.start.line || targetLine > range.end.line) {
+                continue
+            }
+            if (isPositionWithin(range.start, range.end, position) &&
+                (best == null || compareEntries(entry, best) < 0)
             ) {
                 best = entry
             }
@@ -105,16 +149,40 @@ internal class NodePositionIndex(root: BaseASTNode) {
     }
 
     fun findEnclosing(position: Position): List<BaseASTNode> {
-        return entries.asSequence()
-            .filter { isPositionWithin(it.range.start, it.range.end, position) }
-            .sortedWith(::compareEntries)
-            .map(Entry::node)
-            .toList()
+        val matches = mutableListOf<Entry>()
+        val targetLine = position.line
+        if (targetLine in 1 until singleLineByLine.size) {
+            val lineEntries = singleLineByLine[targetLine]
+            if (lineEntries != null) {
+                for (i in 0 until lineEntries.size) {
+                    val entry = lineEntries[i]
+                    if (isPositionWithin(entry.range.start, entry.range.end, position)) {
+                        matches.add(entry)
+                    }
+                }
+            }
+        }
+        for (i in 0 until multiLineEntries.size) {
+            val entry = multiLineEntries[i]
+            val range = entry.range
+            if (targetLine < range.start.line || targetLine > range.end.line) {
+                continue
+            }
+            if (isPositionWithin(range.start, range.end, position)) {
+                matches.add(entry)
+            }
+        }
+        if (matches.size > 1) {
+            matches.sortWith(::compareEntries)
+        }
+        return matches.map(Entry::node)
     }
 
     /** The model and workspace facade share one caret-to-member decision. */
-    fun completionMemberAt(position: Position): MemberExpression? =
-        memberExpressions.asSequence().filter { it.isCompletionSite(position) }
+    fun completionMemberAt(position: Position): MemberExpression? {
+        val targetLine = position.line
+        return memberExpressions.asSequence()
+            .filter { targetLine >= it.range.start.line && targetLine <= it.range.end.line && it.isCompletionSite(position) }
             .maxWithOrNull(compareBy<MemberExpression> { it.base.range.end.line }
                 .thenBy { it.base.range.end.column }
                 .thenBy { it.range.start.line }
@@ -122,10 +190,15 @@ internal class NodePositionIndex(root: BaseASTNode) {
                 .thenByDescending { it.range.end.line }
                 .thenByDescending { it.range.end.column }
                 .thenBy { if (it.identifier.name.isBlank()) 1 else 0 })
+    }
 
     private fun compareEntries(a: Entry, b: Entry): Int {
         val specificity = compareRangeSpecificity(a.range, b.range)
         return if (specificity != 0) specificity else b.order.compareTo(a.order)
+    }
+
+    private companion object {
+        const val MAX_LINE_ARRAY_INDEX = 65_536
     }
 }
 

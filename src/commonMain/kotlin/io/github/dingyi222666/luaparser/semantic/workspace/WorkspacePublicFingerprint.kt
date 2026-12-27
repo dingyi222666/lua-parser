@@ -15,6 +15,22 @@ data class WorkspacePublicFingerprint(
     /** Includes environment extensions (table.foo) as well as introduced globals. */
     val globalWriteNames: Set<String> = emptySet()
 ) {
+    /**
+     * Free (non-locally-bound) identifier read roots captured during [DocumentFactsCollector].
+     * Kept as a body property so data-class equality/hashCode/copy/serialization remain 100%
+     * unchanged while [WorkspaceDirtySetPlanner] avoids false global-dependency edges caused
+     * by local variables or parameters that happen to share a name with a global in another file.
+     */
+    internal var freeReferencedNames: Set<String>? = null
+
+    /**
+     * Names of chunk-level AST global declarations (`DeclarationKind.GLOBAL && DeclarationOrigin.AST`)
+     * introduced by this document. Matches [WorkspaceModuleResolver.sharedGlobalSymbol], which only
+     * shares introduced globals (never `extendsExistingGlobal` mutations like `table.foo = ...` or
+     * `activity.actionBar.elevation = 1`) across files without an explicit require/import edge.
+     */
+    internal var introducedGlobalNames: Set<String>? = null
+
     companion object {
         fun from(
             documentFacts: DocumentFacts?,
@@ -24,139 +40,362 @@ data class WorkspacePublicFingerprint(
             val providedModuleNames = providedModuleNamesForFacts(documentFacts)
                 .sorted()
                 .toCollection(linkedSetOf())
-            val payload = buildString {
+            val payload = StringBuilder(128).apply {
                 append("providers=")
-                append(providedModuleNames.joinToString("|"))
+                var first = true
+                for (name in providedModuleNames) {
+                    if (!first) append('|') else first = false
+                    append(name)
+                }
                 append('\n')
                 append("surface=")
-                append(moduleExportSurface?.let(::serializeSurface).orEmpty())
+                if (moduleExportSurface != null) {
+                    appendSurface(moduleExportSurface, linkedSetOf())
+                }
                 append('\n')
                 append("typeAnnotations=")
                 append(publicTypeAnnotations)
             }
-            return WorkspacePublicFingerprint(providedModuleNames = providedModuleNames, value = workspaceFingerprintHash(payload))
+            return WorkspacePublicFingerprint(
+                providedModuleNames = providedModuleNames,
+                value = workspaceFingerprintHash(payload)
+            )
         }
 
-        private fun serializeSurface(surface: ModuleExportSurface): String =
-            "${surface.sourceForm.name}#${surface.hasSeeAllFallback}" +
-                "#${surface.moduleEnvironmentMode?.name.orEmpty()}" +
-                "#${serializeModuleType(surface.moduleType, linkedSetOf())}"
+        private fun StringBuilder.appendSurface(
+            surface: ModuleExportSurface,
+            javaClassStack: MutableSet<String>
+        ) {
+            append(surface.sourceForm.name)
+            append('#')
+            append(surface.hasSeeAllFallback)
+            append('#')
+            surface.moduleEnvironmentMode?.let { append(it.name) }
+            append('#')
+            appendModuleType(surface.moduleType, javaClassStack)
+        }
 
         /** Shared `fields=…;methods=…;index=…` payload segment (module and table serialization). */
-        private fun serializeFieldMethodIndex(
+        private fun StringBuilder.appendFieldMethodIndex(
             fields: Map<String, Type>,
             methods: Map<String, Type>,
-            indexSignature: Pair<Type, Type>?,
+            keyType: Type?,
+            valueType: Type?,
             javaClassStack: MutableSet<String>
-        ): String =
-            "fields=${serializeTypeMap(fields, javaClassStack)};methods=${serializeTypeMap(methods, javaClassStack)}" +
-                ";index=${indexSignature?.let {
-                    "${serializeType(it.first, javaClassStack)}->${serializeType(it.second, javaClassStack)}"
-                }.orEmpty()}"
+        ) {
+            append("fields=")
+            appendTypeMap(fields, javaClassStack)
+            append(";methods=")
+            appendTypeMap(methods, javaClassStack)
+            append(";index=")
+            if (keyType != null && valueType != null) {
+                appendType(keyType, javaClassStack)
+                append("->")
+                appendType(valueType, javaClassStack)
+            }
+        }
 
-        private fun serializeTypeMap(
+        private fun StringBuilder.appendTypeMap(
             entries: Map<String, Type>,
             javaClassStack: MutableSet<String>
-        ): String = sortedEntries(entries).joinToString("|") { (name, type) ->
-            "$name:${serializeType(type, javaClassStack)}"
+        ) {
+            if (entries.isEmpty()) return
+            val sorted = if (entries.size == 1) entries.entries.toList() else sortedEntries(entries)
+            for (i in sorted.indices) {
+                if (i > 0) append('|')
+                val entry = sorted[i]
+                append(entry.key)
+                append(':')
+                appendType(entry.value, javaClassStack)
+            }
         }
 
-        private fun serializeModuleType(moduleType: ModuleType, javaClassStack: MutableSet<String>): String =
-            "name=${moduleType.moduleName};${serializeFieldMethodIndex(
-                moduleType.fields,
-                moduleType.methods,
-                moduleType.indexSignature?.let { it.keyType to it.valueType },
-                javaClassStack
-            )}"
+        private fun StringBuilder.appendModuleType(
+            moduleType: ModuleType,
+            javaClassStack: MutableSet<String>
+        ) {
+            append("name=")
+            append(moduleType.moduleName)
+            append(';')
+            val idx = moduleType.indexSignature
+            appendFieldMethodIndex(moduleType.fields, moduleType.methods, idx?.keyType, idx?.valueType, javaClassStack)
+        }
 
         /** Shared `a|b|c` child-type serialization (overloads, unions, type arguments...). */
-        private fun serializeTypes(types: List<Type>, javaClassStack: MutableSet<String>): String =
-            types.joinToString("|") { serializeType(it, javaClassStack) }
-
-        private fun serializeType(type: Type, javaClassStack: MutableSet<String>): String = when (type) {
-            is ModuleType -> "module(${serializeModuleType(type, javaClassStack)})"
-            is TableType -> "table(${serializeFieldMethodIndex(
-                type.fields,
-                type.methods,
-                type.indexSignature?.let { it.keyType to it.valueType },
-                javaClassStack
-            )})"
-
-            is LiteralType -> "literal(${type.baseType.name}:${type.value})"
-            is FunctionType ->
-                "fun(typeParameters=${serializeTypes(type.typeParameters, javaClassStack)}" +
-                    ";parameters=${type.parameters.joinToString("|") { parameter ->
-                        "${parameter.name}:${serializeType(parameter.type, javaClassStack)}:${parameter.optional}:${parameter.vararg}"
-                    }})->${serializeType(type.returnType, javaClassStack)}"
-
-            is OverloadedFunctionType -> "overload(${serializeTypes(type.callSignatures, javaClassStack)})"
-            is JavaClassType -> serializeJavaClassType(type, javaClassStack)
-            is JavaInstanceType ->
-                "javaInstance(name=${serializeJavaTypeName(type.javaName)}" +
-                    ";class=${serializeJavaClassType(type.classType, javaClassStack)}" +
-                    ";typeArguments=${serializeTypes(type.typeArguments, javaClassStack)})"
-            is JavaConstructorType ->
-                "javaConstructor(owner=${serializeJavaTypeName(type.owner)};visibility=${type.visibility.name}" +
-                    ";signature=${serializeType(type.signature, javaClassStack)})"
-            // JavaMemberType is sealed with exactly these two subtypes; they serialize
-            // identically apart from the discriminator label.
-            is JavaMemberType ->
-                "${if (type is JavaStaticMemberType) "javaStaticMember" else "javaInstanceMember"}" +
-                    "(owner=${serializeJavaTypeName(type.owner)};name=${type.memberName}" +
-                    ";kind=${type.memberKind.name};visibility=${type.visibility.name}" +
-                    ";type=${serializeType(type.valueType, javaClassStack)})"
-            is JavaOverloadType ->
-                "javaOverload(name=${serializeJavaTypeName(type.javaName)};overloadName=${type.overloadName}" +
-                    ";signatures=${serializeTypes(type.callSignatures, javaClassStack)})"
-            is JavaPrimitiveType -> "javaPrimitive(${type.kind.name}:${type.name})"
-            is JavaArrayType -> "javaArray(${type.dimensions}:${serializeType(type.elementType, javaClassStack)})"
-            is CallableType -> "callable(${serializeTypes(type.callSignatures, javaClassStack)})"
-            is UnionType -> "union(${type.types.map { serializeType(it, javaClassStack) }.sorted().joinToString("|")})"
-            is IntersectionType -> "intersection(${type.types.map { serializeType(it, javaClassStack) }.sorted().joinToString("|")})"
-            is TupleType -> "tuple(${serializeTypes(type.elementTypes, javaClassStack)})"
-            is MultiReturnType -> "multi(${serializeTypes(type.types, javaClassStack)})"
-            is VarargType -> "vararg(${serializeType(type.elementType, javaClassStack)})"
-            is ArrayType -> "array(${serializeType(type.elementType, javaClassStack)})"
-            is ClassType ->
-                "class(${type.name}" +
-                    ";superClass=${type.superClass?.let { serializeType(it, javaClassStack) }.orEmpty()}" +
-                    ";superType=${type.superType?.let { serializeType(it, javaClassStack) }.orEmpty()}" +
-                    ";typeParameters=${serializeTypes(type.typeParameters, javaClassStack)}" +
-                    ";alias=${type.alias?.let { serializeType(it, javaClassStack) }.orEmpty()}" +
-                    ";javaClass=${type.javaClassName.orEmpty()}" +
-                    ";fields=${serializeTypeMap(type.fields, javaClassStack)}" +
-                    ";methods=${serializeTypeMap(type.methods, javaClassStack)})"
-
-            is AliasType -> "alias(${type.name}:${serializeType(type.target, javaClassStack)})"
-            is TypeParameterType -> "typeparam(${type.name}:${type.constraint?.let { serializeType(it, javaClassStack) }.orEmpty()}:${type.defaultType?.let { serializeType(it, javaClassStack) }.orEmpty()})"
-            is AppliedType -> "applied(${type.baseName}:${serializeTypes(type.typeArguments, javaClassStack)})"
-            is PrimitiveType -> "primitive(${type.kind.name}:${type.name})"
-            is CustomType -> "custom(${type.name})"
-            UnknownType -> "unknown"
-            ErrorType -> "error"
-            NeverType -> "never"
+        private fun StringBuilder.appendTypes(
+            types: List<Type>,
+            javaClassStack: MutableSet<String>
+        ) {
+            for (i in types.indices) {
+                if (i > 0) append('|')
+                appendType(types[i], javaClassStack)
+            }
         }
 
-        private fun serializeJavaClassType(type: JavaClassType, javaClassStack: MutableSet<String>): String {
-            val stackKey = type.javaName.binaryName
-            if (!javaClassStack.add(stackKey)) { return "javaClassRef(${serializeJavaTypeName(type.javaName)})" }
+        private fun StringBuilder.appendType(
+            type: Type,
+            javaClassStack: MutableSet<String>
+        ) {
+            when (type) {
+                is ModuleType -> {
+                    append("module(")
+                    appendModuleType(type, javaClassStack)
+                    append(')')
+                }
+                is TableType -> {
+                    append("table(")
+                    val idx = type.indexSignature
+                    appendFieldMethodIndex(type.fields, type.methods, idx?.keyType, idx?.valueType, javaClassStack)
+                    append(')')
+                }
+                is LiteralType -> {
+                    append("literal(")
+                    append(type.baseType.name)
+                    append(':')
+                    append(type.value)
+                    append(')')
+                }
+                is FunctionType -> {
+                    append("fun(typeParameters=")
+                    appendTypes(type.typeParameters, javaClassStack)
+                    append(";parameters=")
+                    val params = type.parameters
+                    for (i in params.indices) {
+                        if (i > 0) append('|')
+                        val parameter = params[i]
+                        append(parameter.name)
+                        append(':')
+                        appendType(parameter.type, javaClassStack)
+                        append(':')
+                        append(parameter.optional)
+                        append(':')
+                        append(parameter.vararg)
+                    }
+                    append(")->")
+                    appendType(type.returnType, javaClassStack)
+                }
+                is OverloadedFunctionType -> {
+                    append("overload(")
+                    appendTypes(type.callSignatures, javaClassStack)
+                    append(')')
+                }
+                is JavaClassType -> appendJavaClassType(type, javaClassStack)
+                is JavaInstanceType -> {
+                    append("javaInstance(name=")
+                    appendJavaTypeName(type.javaName)
+                    append(";class=")
+                    appendJavaClassType(type.classType, javaClassStack)
+                    append(";typeArguments=")
+                    appendTypes(type.typeArguments, javaClassStack)
+                    append(')')
+                }
+                is JavaConstructorType -> {
+                    append("javaConstructor(owner=")
+                    appendJavaTypeName(type.owner)
+                    append(";visibility=")
+                    append(type.visibility.name)
+                    append(";signature=")
+                    appendType(type.signature, javaClassStack)
+                    append(')')
+                }
+                is JavaMemberType -> {
+                    append(if (type is JavaStaticMemberType) "javaStaticMember" else "javaInstanceMember")
+                    append("(owner=")
+                    appendJavaTypeName(type.owner)
+                    append(";name=")
+                    append(type.memberName)
+                    append(";kind=")
+                    append(type.memberKind.name)
+                    append(";visibility=")
+                    append(type.visibility.name)
+                    append(";type=")
+                    appendType(type.valueType, javaClassStack)
+                    append(')')
+                }
+                is JavaOverloadType -> {
+                    append("javaOverload(name=")
+                    appendJavaTypeName(type.javaName)
+                    append(";overloadName=")
+                    append(type.overloadName)
+                    append(";signatures=")
+                    appendTypes(type.callSignatures, javaClassStack)
+                    append(')')
+                }
+                is JavaPrimitiveType -> {
+                    append("javaPrimitive(")
+                    append(type.kind.name)
+                    append(':')
+                    append(type.name)
+                    append(')')
+                }
+                is JavaArrayType -> {
+                    append("javaArray(")
+                    append(type.dimensions)
+                    append(':')
+                    appendType(type.elementType, javaClassStack)
+                    append(')')
+                }
+                is CallableType -> {
+                    append("callable(")
+                    appendTypes(type.callSignatures, javaClassStack)
+                    append(')')
+                }
+                is UnionType -> {
+                    append("union(")
+                    val parts = type.types.map { buildString { appendType(it, javaClassStack) } }.sorted()
+                    for (i in parts.indices) {
+                        if (i > 0) append('|')
+                        append(parts[i])
+                    }
+                    append(')')
+                }
+                is IntersectionType -> {
+                    append("intersection(")
+                    val parts = type.types.map { buildString { appendType(it, javaClassStack) } }.sorted()
+                    for (i in parts.indices) {
+                        if (i > 0) append('|')
+                        append(parts[i])
+                    }
+                    append(')')
+                }
+                is TupleType -> {
+                    append("tuple(")
+                    appendTypes(type.elementTypes, javaClassStack)
+                    append(')')
+                }
+                is MultiReturnType -> {
+                    append("multi(")
+                    appendTypes(type.types, javaClassStack)
+                    append(')')
+                }
+                is VarargType -> {
+                    append("vararg(")
+                    appendType(type.elementType, javaClassStack)
+                    append(')')
+                }
+                is ArrayType -> {
+                    append("array(")
+                    appendType(type.elementType, javaClassStack)
+                    append(')')
+                }
+                is ClassType -> {
+                    append("class(")
+                    append(type.name)
+                    append(";superClass=")
+                    type.superClass?.let { appendType(it, javaClassStack) }
+                    append(";superType=")
+                    type.superType?.let { appendType(it, javaClassStack) }
+                    append(";typeParameters=")
+                    appendTypes(type.typeParameters, javaClassStack)
+                    append(";alias=")
+                    type.alias?.let { appendType(it, javaClassStack) }
+                    append(";javaClass=")
+                    type.javaClassName?.let { append(it) }
+                    append(";fields=")
+                    appendTypeMap(type.fields, javaClassStack)
+                    append(";methods=")
+                    appendTypeMap(type.methods, javaClassStack)
+                    append(')')
+                }
+                is AliasType -> {
+                    append("alias(")
+                    append(type.name)
+                    append(':')
+                    appendType(type.target, javaClassStack)
+                    append(')')
+                }
+                is TypeParameterType -> {
+                    append("typeparam(")
+                    append(type.name)
+                    append(':')
+                    type.constraint?.let { appendType(it, javaClassStack) }
+                    append(':')
+                    type.defaultType?.let { appendType(it, javaClassStack) }
+                    append(')')
+                }
+                is AppliedType -> {
+                    append("applied(")
+                    append(type.baseName)
+                    append(':')
+                    appendTypes(type.typeArguments, javaClassStack)
+                    append(')')
+                }
+                is PrimitiveType -> {
+                    append("primitive(")
+                    append(type.kind.name)
+                    append(':')
+                    append(type.name)
+                    append(')')
+                }
+                is CustomType -> {
+                    append("custom(")
+                    append(type.name)
+                    append(')')
+                }
+                UnknownType -> append("unknown")
+                ErrorType -> append("error")
+                NeverType -> append("never")
+            }
+        }
 
-            return try {
-                "javaClass(name=${serializeJavaTypeName(type.javaName)}" +
-                    ";constructors=${serializeTypes(type.constructors.overloads, javaClassStack)}" +
-                    ";staticMembers=${serializeTypeMap(type.staticMembers, javaClassStack)}" +
-                    ";instanceMembers=${serializeTypeMap(type.instanceMembers, javaClassStack)}" +
-                    ";innerClasses=${sortedEntries(type.innerClasses).joinToString("|") { (name, innerClass) ->
-                        "$name:${serializeJavaClassType(innerClass, javaClassStack)}"
-                    }};superClass=${type.superClass?.let { serializeJavaClassType(it, javaClassStack) }.orEmpty()}" +
-                    ";interfaces=${type.interfaces.map { serializeJavaClassType(it, javaClassStack) }.sorted().joinToString("|")}" +
-                    ";typeParameters=${serializeTypes(type.typeParameters, javaClassStack)})"
+        private fun StringBuilder.appendJavaClassType(
+            type: JavaClassType,
+            javaClassStack: MutableSet<String>
+        ) {
+            val stackKey = type.javaName.binaryName
+            if (!javaClassStack.add(stackKey)) {
+                append("javaClassRef(")
+                appendJavaTypeName(type.javaName)
+                append(')')
+                return
+            }
+
+            try {
+                append("javaClass(name=")
+                appendJavaTypeName(type.javaName)
+                append(";constructors=")
+                appendTypes(type.constructors.overloads, javaClassStack)
+                append(";staticMembers=")
+                appendTypeMap(type.staticMembers, javaClassStack)
+                append(";instanceMembers=")
+                appendTypeMap(type.instanceMembers, javaClassStack)
+                append(";innerClasses=")
+                val innerEntries = type.innerClasses
+                if (innerEntries.isNotEmpty()) {
+                    val sortedInner = if (innerEntries.size == 1) innerEntries.entries.toList() else sortedEntries(innerEntries)
+                    for (i in sortedInner.indices) {
+                        if (i > 0) append('|')
+                        val entry = sortedInner[i]
+                        append(entry.key)
+                        append(':')
+                        appendJavaClassType(entry.value, javaClassStack)
+                    }
+                }
+                append(";superClass=")
+                type.superClass?.let { appendJavaClassType(it, javaClassStack) }
+                append(";interfaces=")
+                if (type.interfaces.isNotEmpty()) {
+                    val ifaceParts = type.interfaces.map {
+                        buildString { appendJavaClassType(it, javaClassStack) }
+                    }.sorted()
+                    for (i in ifaceParts.indices) {
+                        if (i > 0) append('|')
+                        append(ifaceParts[i])
+                    }
+                }
+                append(";typeParameters=")
+                appendTypes(type.typeParameters, javaClassStack)
+                append(')')
             } finally {
                 javaClassStack.remove(stackKey)
             }
         }
 
-        private fun serializeJavaTypeName(name: JavaTypeName): String = "${name.binaryName}:${name.canonicalName}"
+        private fun StringBuilder.appendJavaTypeName(name: JavaTypeName) {
+            append(name.binaryName)
+            append(':')
+            append(name.canonicalName)
+        }
     }
 }
 
@@ -168,32 +407,39 @@ internal fun providedModuleNamesForFacts(documentFacts: DocumentFacts?): Set<Str
         return emptySet()
     }
 
-    val explicitTopLevelProviders = documentFacts.legacyModuleCalls
-        .asSequence()
-        .filter { it.isTopLevel }
-        .map { it.moduleName }
-    val pathProviders = documentFacts.moduleNameCandidates
-        .asSequence()
-        .filter { it.source == DocumentFacts.ModuleNameCandidateSource.VIRTUAL_PATH }
-        .map { it.moduleName }
-
-    return (explicitTopLevelProviders + pathProviders).toCollection(linkedSetOf())
+    val result = linkedSetOf<String>()
+    for (call in documentFacts.legacyModuleCalls) {
+        if (call.isTopLevel) result.add(call.moduleName)
+    }
+    for (candidate in documentFacts.moduleNameCandidates) {
+        if (candidate.source == DocumentFacts.ModuleNameCandidateSource.VIRTUAL_PATH) {
+            result.add(candidate.moduleName)
+        }
+    }
+    return result
 }
 
-internal fun workspaceFingerprintHash(text: String): String {
+internal fun workspaceFingerprintHash(text: CharSequence): String {
     var hash = -3750763034362895579L
     val prime = 1099511628211L
-    for (char in text) {
-        hash = hash xor char.code.toLong()
+    for (i in 0 until text.length) {
+        hash = hash xor text[i].code.toLong()
         hash *= prime
     }
     return hash.toULong().toString(16).padStart(16, '0')
 }
 
+internal fun workspaceFingerprintHash(text: String): String =
+    workspaceFingerprintHash(text as CharSequence)
+
 /** Complete global writes, including repeated assignments and full nested values/bodies. */
 internal fun globalSymbolsFingerprint(
     writes: List<io.github.dingyi222666.luaparser.parser.ast.node.BaseASTNode>,
     source: SourceTokenFingerprint
-): String = workspaceFingerprintHash(buildString {
-    writes.forEach { write -> append(source.hash(write.range)).append(';') }
-})
+): String {
+    val sb = StringBuilder(writes.size * 18)
+    for (write in writes) {
+        sb.append(source.hash(write.range)).append(';')
+    }
+    return workspaceFingerprintHash(sb)
+}

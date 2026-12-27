@@ -1,4 +1,4 @@
-// Minimal Android sample app embedding the lua-parser LSP exactly like the
+// Minimal Android sample app embedding the lua-parser LSP like the
 // sora-editor Lua LSP sample (sora-editor 0.23.6 app/LspTestActivity.kt +
 // app/LspLanguageServerService.kt):
 //
@@ -7,34 +7,23 @@
 //   LuaHighlightLanguage) -> connectWithTimeout -> didChangeWorkspaceFolders /
 //   didChangeConfiguration -> dispose in onDestroy.
 //
-// The SERVER side lives in LspServerService.kt: instead of sora's TCP
-// java.net.ServerSocket demo, it opens an android.net.LocalServerSocket and
-// launches ONE io.github.dingyi222666.luaparser.lsp.LuaLanguageServer per
-// accepted connection via LuaLanguageServerLauncher.launch (the per-connection
-// contract documented on LuaLspServerHost in :android).
-//
-// NOTE ON SORA APIs: all APIs used here were verified against the sora-editor
-// tag 0.23.6 sources. The `languageServerDefinition { ... }` /
-// `connection { local(...) }` Kotlin DSL seen on sora master does NOT exist at
-// 0.23.6 (LanguageServerDefinitionDsl.kt / ConnectionDsl.kt /
-// LocalSocketStreamConnectionProvider.kt are master-only), so this sample uses
-// the 0.23.6 constructors CustomLanguageServerDefinition(ext, provider) and a
-// small local LocalSocketStreamProvider built on CustomConnectProvider.
-//
-// CI: android-verify currently builds :android only; this subproject is built
-// on demand (`:android:sample:assembleDebug`). Adding it to the workflow is a
-// documented follow-up (see android/sample/README.md).
+// The SERVER side lives in LspServerService.kt: it opens an
+// android.net.LocalServerSocket and launches ONE
+// io.github.dingyi222666.luaparser.lsp.LuaLanguageServer per accepted
+// connection via LuaLanguageServerLauncher.launch (the per-connection contract
+// documented on LuaLspServerHost in :android).
 
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 
 plugins {
     // Versions pinned in settings.gradle.kts pluginManagement (AGP 8.10.0,
     // Kotlin Android 2.2.0) so this file stays declarative like android/build.gradle.kts.
-    // The `com.android.* apply false` entries in the ROOT build.gradle.kts are
-    // required by the same KT-57162 classloader workaround that fixes :android.
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val generatedAndroidFrameworkDexDir = layout.buildDirectory.dir("generated/assets/androidFrameworkDex")
 
 android {
     namespace = "io.github.dingyi222666.luaparser.sample"
@@ -67,31 +56,131 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     packaging {
         resources.excludes += "META-INF/{AL2.0,LGPL2.1}"
     }
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(generatedAndroidFrameworkDexDir)
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generate android.dex from the installed Android SDK's platform android.jar
+// using build-tools d8 so the 6MB generated binary does not need to be
+// committed into source control.
+// ---------------------------------------------------------------------------
+val generateAndroidFrameworkDex = tasks.register("generateAndroidFrameworkDex") {
+    group = "build"
+    description = "Converts the Android SDK platform android.jar to assets/android.dex via d8"
+
+    val outputDexFile = generatedAndroidFrameworkDexDir.map { it.file("android.dex") }
+    val sdkDirProvider = provider {
+        val agpSdk = runCatching { android.sdkDirectory }.getOrNull()?.takeIf { it.isDirectory }
+        val envSdk = listOf("ANDROID_HOME", "ANDROID_SDK_ROOT")
+            .mapNotNull { System.getenv(it)?.trim()?.takeIf(String::isNotEmpty) }
+            .map { file(it) }
+            .firstOrNull { it.isDirectory }
+        agpSdk ?: envSdk ?: error(
+            "Android SDK directory not found; set ANDROID_HOME, ANDROID_SDK_ROOT, or sdk.dir in local.properties"
+        )
+    }
+
+    val d8ExecutableProvider = sdkDirProvider.map { sdkDir ->
+        val isWindows = System.getProperty("os.name").lowercase().contains("win")
+        val exeName = if (isWindows) "d8.bat" else "d8"
+        val buildToolsDir = sdkDir.resolve("build-tools")
+        val candidates = buildToolsDir.listFiles()
+            ?.filter { it.isDirectory && it.resolve(exeName).isFile }
+            ?.sortedWith(compareBy { dir ->
+                val parts = dir.name.split('.', '-', '_').map { it.toIntOrNull() ?: 0 }
+                parts.fold(0L) { acc, part -> acc * 1000L + part }
+            })
+            .orEmpty()
+        candidates.lastOrNull()?.resolve(exeName)
+            ?: error("No $exeName found under ${buildToolsDir.absolutePath}")
+    }
+
+    val androidJarProvider = sdkDirProvider.map { sdkDir ->
+        val platformsDir = sdkDir.resolve("platforms")
+        val preferred = platformsDir.resolve("android-${android.compileSdk ?: 35}/android.jar")
+        if (preferred.isFile) {
+            preferred
+        } else {
+            val candidates = platformsDir.listFiles()
+                ?.filter { it.isDirectory && it.name.startsWith("android-") && it.resolve("android.jar").isFile }
+                ?.sortedBy { it.name.removePrefix("android-").toIntOrNull() ?: 0 }
+                .orEmpty()
+            candidates.lastOrNull()?.resolve("android.jar")
+                ?: error("No platforms/android-*/android.jar found under ${platformsDir.absolutePath}")
+        }
+    }
+
+    inputs.file(androidJarProvider).withPropertyName("androidPlatformJar")
+    outputs.file(outputDexFile).withPropertyName("androidFrameworkDex")
+
+    doLast {
+        val d8 = d8ExecutableProvider.get()
+        val androidJar = androidJarProvider.get()
+        val outFile = outputDexFile.get().asFile
+        val tmpDir = temporaryDir.resolve("d8-out")
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+
+        val javaHome = System.getProperty("java.home")
+        val processBuilder = ProcessBuilder(
+            d8.absolutePath,
+            "--release",
+            "--min-api", "26",
+            "--lib", androidJar.absolutePath,
+            "--output", tmpDir.absolutePath,
+            androidJar.absolutePath
+        ).redirectErrorStream(true)
+        if (!javaHome.isNullOrBlank()) {
+            val env = processBuilder.environment()
+            env["JAVA_HOME"] = javaHome
+            val javaBin = file(javaHome).resolve("bin").absolutePath
+            val currentPath = env["PATH"].orEmpty()
+            env["PATH"] = if (currentPath.isEmpty()) javaBin else "$javaBin${File.pathSeparator}$currentPath"
+        }
+
+        val process = processBuilder.start()
+        val output = process.inputStream.bufferedReader().readText()
+        val exitCode = process.waitFor()
+        if (exitCode != 0) {
+            error("d8 failed with exit code $exitCode:\n$output")
+        }
+
+        val produced = tmpDir.resolve("classes.dex")
+        check(produced.isFile) { "d8 did not produce ${produced.absolutePath}" }
+        outFile.parentFile.mkdirs()
+        produced.copyTo(outFile, overwrite = true)
+        tmpDir.deleteRecursively()
+    }
+}
+
+tasks.matching {
+    it.name == "preBuild" || (it.name.startsWith("merge") && it.name.endsWith("Assets"))
+}.configureEach {
+    dependsOn(generateAndroidFrameworkDex)
 }
 
 dependencies {
-    // The embedded language server itself (commonMain + jvmMain union AAR).
+    // The embedded language server itself (commonMain + jvmMain union AAR,
+    // which exposes org.eclipse.lsp4j:0.24.0 transitively via api()).
     implementation(project(":android"))
 
-    // sora-editor stack, single version pin (mission: 0.23.6).
+    // sora-editor stack, single version pin (0.23.6; uses lsp4j 0.24.0).
     val soraVersion = "0.23.6"
     implementation("io.github.Rosemoe.sora-editor:editor:$soraVersion")
     implementation("io.github.Rosemoe.sora-editor:editor-lsp:$soraVersion")
-
-    // lsp4j aligned with :android (android/build.gradle.kts pins 0.23.1).
-    // CHECK-API(sora): sora-editor 0.23.6 itself declares lsp4j 0.24.0; Gradle
-    // resolves the conflict in favor of the direct 0.23.1 pins (nearest wins),
-    // which is exactly what :android was built against. If a missing-method
-    // error ever shows up inside sora's client, bump these two lines to 0.24.0
-    // (the Lua server side is lsp4j-version agnostic).
-    implementation("org.eclipse.lsp4j:org.eclipse.lsp4j:0.23.1")
-    implementation("org.eclipse.lsp4j:org.eclipse.lsp4j.jsonrpc:0.23.1")
 
     // Coroutines for the service accept loop and the connect lifecycle
     // (LspEditor.connectWithTimeout() is suspend at 0.23.6).

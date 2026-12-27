@@ -37,7 +37,23 @@ import io.github.dingyi222666.luaparser.parser.ast.node.WhenStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.WhileStatement
 
 object DocumentFactsCollector {
-    fun collect(path: VirtualPath, chunk: ChunkNode): DocumentFacts {
+    internal data class CollectedDocumentFacts(
+        val facts: DocumentFacts,
+        val freeReferencedNames: Set<String>
+    )
+
+    private val LUA_JAVA_HELPER_KINDS = mapOf(
+        "bindClass" to DocumentFacts.JvmClassLoadKind.BIND_CLASS_CALL,
+        "newInstance" to DocumentFacts.JvmClassLoadKind.NEW_INSTANCE_CALL,
+        "createProxy" to DocumentFacts.JvmClassLoadKind.CREATE_PROXY_CALL,
+        "loadLib" to DocumentFacts.JvmClassLoadKind.LOAD_LIB_CALL,
+        "createArray" to DocumentFacts.JvmClassLoadKind.CREATE_ARRAY_CALL
+    )
+
+    fun collect(path: VirtualPath, chunk: ChunkNode): DocumentFacts =
+        collectWithFreeNames(path, chunk).facts
+
+    internal fun collectWithFreeNames(path: VirtualPath, chunk: ChunkNode): CollectedDocumentFacts {
         val state = CollectorState(path)
         state.addPathDerivedModuleNameCandidate()
         state.visitBlock(chunk.body, functionDepth = 0)
@@ -57,21 +73,22 @@ object DocumentFactsCollector {
             exportWriteAnchors = state.exportWriteAnchors
         )
 
-        return DocumentFacts(
+        val facts = DocumentFacts(
             path = path,
             fingerprint = fingerprint,
             moduleNameCandidates = moduleNameCandidates,
-            requires = state.requires.toList(),
-            dynamicRequires = state.dynamicRequires.toList(),
-            legacyModuleCalls = state.legacyModuleCalls.toList(),
-            sourceImports = state.sourceImports.toList(),
-            jvmClassLoads = state.jvmClassLoads.toList(),
+            requires = state.requires,
+            dynamicRequires = state.dynamicRequires,
+            legacyModuleCalls = state.legacyModuleCalls,
+            sourceImports = state.sourceImports,
+            jvmClassLoads = state.jvmClassLoads,
             returnHint = returnHint,
             environmentSegments = segments,
-            exportWriteAnchors = state.exportWriteAnchors.toList(),
-            referencedNames = state.referencedNames.toSet(),
-            classLikeNames = state.classLikeNames.toSet()
+            exportWriteAnchors = state.exportWriteAnchors,
+            referencedNames = state.referencedNames,
+            classLikeNames = state.classLikeNames
         )
+        return CollectedDocumentFacts(facts = facts, freeReferencedNames = state.freeReferencedNames)
     }
 
     private class CollectorState(private val path: VirtualPath) {
@@ -82,24 +99,57 @@ object DocumentFactsCollector {
         val jvmClassLoads = mutableListOf<DocumentFacts.JvmClassLoadFact>()
         val exportWriteAnchors = mutableListOf<DocumentFacts.ExportWriteAnchor>()
         val referencedNames = linkedSetOf<String>()
+        val freeReferencedNames = linkedSetOf<String>()
         val classLikeNames = linkedSetOf<String>()
         private val moduleNameCandidates = linkedMapOf<ModuleNameCandidateKey, DocumentFacts.ModuleNameCandidate>()
         private val topLevelSegmentTriggers = mutableListOf<DocumentFacts.LegacyModuleCallFact>()
-        private val aliasScopes = mutableListOf(mutableMapOf<String, DocumentFacts.JvmClassLoadKind?>())
+        // Lazy per-scope maps/sets: pushing a block appends null (zero allocation) and allocates
+        // only when that scope declares an alias or local variable.
+        private val aliasScopes = ArrayList<MutableMap<String, DocumentFacts.JvmClassLoadKind?>?>(8).apply {
+            add(null)
+        }
         // Names bound to the BARE global `require` (local r = require): calls through them
         // are require facts, not unknown callees (adversarial facts audit). Per-scope
         // name -> Boolean tombstones (false = the name was re-bound to something else),
         // index-aligned with [aliasScopes]; lookup walks innermost->outermost and the
         // FIRST scope mentioning the name decides (shadowing retires outward visibility).
-        private val requireAliasScopes = mutableListOf(mutableMapOf<String, Boolean>().apply { this["require"] = true })
-        private val functionAliasBoundaries = mutableListOf<Int>()
-        private val luaJavaHelperKinds = mapOf(
-            "bindClass" to DocumentFacts.JvmClassLoadKind.BIND_CLASS_CALL,
-            "newInstance" to DocumentFacts.JvmClassLoadKind.NEW_INSTANCE_CALL,
-            "createProxy" to DocumentFacts.JvmClassLoadKind.CREATE_PROXY_CALL,
-            "loadLib" to DocumentFacts.JvmClassLoadKind.LOAD_LIB_CALL,
-            "createArray" to DocumentFacts.JvmClassLoadKind.CREATE_ARRAY_CALL
-        )
+        private val requireAliasScopes = ArrayList<MutableMap<String, Boolean>?>(8).apply {
+            add(hashMapOf("require" to true))
+        }
+        private val localScopes = ArrayList<HashSet<String>?>(8).apply {
+            add(null)
+        }
+        private val functionAliasBoundaries = ArrayList<Int>(4)
+        private var hasAnyAlias = false
+
+        private fun currentAliasScope(): MutableMap<String, DocumentFacts.JvmClassLoadKind?> {
+            val idx = aliasScopes.lastIndex
+            return aliasScopes[idx] ?: HashMap<String, DocumentFacts.JvmClassLoadKind?>(4).also {
+                aliasScopes[idx] = it
+            }
+        }
+
+        private fun currentRequireAliasScope(): MutableMap<String, Boolean> {
+            val idx = requireAliasScopes.lastIndex
+            return requireAliasScopes[idx] ?: HashMap<String, Boolean>(4).also {
+                requireAliasScopes[idx] = it
+            }
+        }
+
+        private fun declareLocalName(name: String) {
+            if (name == "...") return
+            val idx = localScopes.lastIndex
+            val set = localScopes[idx] ?: HashSet<String>(4).also { localScopes[idx] = it }
+            set.add(name)
+        }
+
+        private fun isLocalBound(name: String): Boolean {
+            for (i in localScopes.lastIndex downTo 0) {
+                val scope = localScopes[i] ?: continue
+                if (name in scope) return true
+            }
+            return false
+        }
 
         fun addPathDerivedModuleNameCandidate() {
             // Primary: full virtual-path dotted name (`resources/lua/import.lua` → `resources.lua.import`).
@@ -183,18 +233,27 @@ object DocumentFactsCollector {
         private fun visitStatement(statement: StatementNode, functionDepth: Int) {
             when (statement) {
                 is LocalStatement -> {
-                    statement.variables.forEach { visitExpression(it, functionDepth) }
+                    for (rhs in statement.variables) {
+                        visitExpression(rhs, functionDepth)
+                    }
+                    for (lhs in statement.init) {
+                        declareLocalName(lhs.name)
+                    }
                     collectLocalAliases(statement)
                 }
 
                 is AssignmentStatement -> {
-                    statement.init.forEach { target ->
+                    for (target in statement.init) {
                         if (functionDepth == 0) {
                             collectAssignmentAnchor(target)
                         }
+                        if (target !is Identifier) {
+                            visitExpression(target, functionDepth)
+                        }
                     }
-                    statement.init.filterNot { it is Identifier }.forEach { visitExpression(it, functionDepth) }
-                    statement.variables.forEach { visitExpression(it, functionDepth) }
+                    for (rhs in statement.variables) {
+                        visitExpression(rhs, functionDepth)
+                    }
                     collectAssignmentAliases(statement)
                 }
 
@@ -206,20 +265,31 @@ object DocumentFactsCollector {
                     if (functionDepth == 0) {
                         collectFunctionAnchor(statement)
                     }
+                    if (statement.isLocal) {
+                        (statement.identifier as? Identifier)?.let { declareLocalName(it.name) }
+                    }
                     collectFunctionAliasShadow(statement)
                     statement.identifier?.let {
                         if (!(statement.isLocal && it is Identifier)) visitExpression(it, functionDepth)
                     }
                     statement.body?.let { body ->
                         withAliasScope(isFunctionBoundary = true) {
-                            statement.params.forEach { declareLocalAlias(it.name, null) }
+                            if ((statement.identifier as? MemberExpression)?.indexer == ":") {
+                                declareLocalName("self")
+                            }
+                            for (param in statement.params) {
+                                declareLocalName(param.name)
+                                declareLocalAlias(param.name, null)
+                            }
                             visitBlock(body, functionDepth + 1)
                         }
                     }
                 }
 
-                is IfStatement -> statement.causes.forEach { cause ->
-                    visitIfClause(cause, functionDepth)
+                is IfStatement -> {
+                    for (cause in statement.causes) {
+                        visitIfClause(cause, functionDepth)
+                    }
                 }
 
                 is DoStatement -> withAliasScope { visitBlock(statement.body, functionDepth) }
@@ -229,8 +299,15 @@ object DocumentFactsCollector {
                 }
 
                 is RepeatStatement -> {
-                    withAliasScope { visitBlock(statement.body, functionDepth) }
-                    visitExpression(statement.condition, functionDepth)
+                    // In Lua, locals declared inside repeat-body remain visible in until-condition,
+                    // while alias scopes close after the body to preserve existing alias semantics.
+                    localScopes.add(null)
+                    try {
+                        withAliasScopeOnly { visitBlock(statement.body, functionDepth) }
+                        visitExpression(statement.condition, functionDepth)
+                    } finally {
+                        localScopes.removeAt(localScopes.lastIndex)
+                    }
                 }
 
                 is ForNumericStatement -> {
@@ -238,15 +315,21 @@ object DocumentFactsCollector {
                     visitExpression(statement.end, functionDepth)
                     statement.step?.let { visitExpression(it, functionDepth) }
                     withAliasScope {
+                        declareLocalName(statement.variable.name)
                         declareLocalAlias(statement.variable.name, null)
                         visitBlock(statement.body, functionDepth)
                     }
                 }
 
                 is ForGenericStatement -> {
-                    statement.iterators.forEach { visitExpression(it, functionDepth) }
+                    for (iter in statement.iterators) {
+                        visitExpression(iter, functionDepth)
+                    }
                     withAliasScope {
-                        statement.variables.forEach { declareLocalAlias(it.name, null) }
+                        for (variable in statement.variables) {
+                            declareLocalName(variable.name)
+                            declareLocalAlias(variable.name, null)
+                        }
                         visitBlock(statement.body, functionDepth)
                     }
                 }
@@ -259,10 +342,12 @@ object DocumentFactsCollector {
 
                 is SwitchStatement -> {
                     visitExpression(statement.condition, functionDepth)
-                    statement.causes.forEach { cause ->
+                    for (cause in statement.causes) {
                         when (cause) {
                             is io.github.dingyi222666.luaparser.parser.ast.node.CaseCause -> {
-                                cause.conditions.forEach { visitExpression(it, functionDepth) }
+                                for (cond in cause.conditions) {
+                                    visitExpression(cond, functionDepth)
+                                }
                                 withAliasScope { visitBlock(cause.body, functionDepth) }
                             }
 
@@ -288,13 +373,21 @@ object DocumentFactsCollector {
             isTopLevelStatementCall: Boolean = false
         ) {
             when (expression) {
-                is Identifier -> referencedNames += expression.name
+                is Identifier -> {
+                    val name = expression.name
+                    referencedNames += name
+                    if (!isLocalBound(name)) {
+                        freeReferencedNames += name
+                    }
+                }
                 is StringCallExpression, is TableCallExpression -> {
                     // Compact short-call nodes are CallExpression subclasses. Collect once using the
                     // specialized node, then walk only the semantic base/arguments.
                     collectCallFacts(expression, isTopLevel = isTopLevelStatementCall)
                     visitExpression(effectiveCallBase(expression), functionDepth)
-                    callArguments(expression).forEach { visitExpression(it, functionDepth) }
+                    for (arg in callArguments(expression)) {
+                        visitExpression(arg, functionDepth)
+                    }
                 }
 
                 is CallExpression -> {
@@ -308,17 +401,24 @@ object DocumentFactsCollector {
                         // Walk only the semantic callee and the merged argument list so nested
                         // compact CallExpression subclasses are not collected a second time.
                         visitExpression(effectiveCallBase(expression), functionDepth)
-                        callArguments(expression).forEach { visitExpression(it, functionDepth) }
+                        for (arg in callArguments(expression)) {
+                            visitExpression(arg, functionDepth)
+                        }
                     } else {
                         visitExpression(expression.base, functionDepth)
-                        expression.arguments.forEach { visitExpression(it, functionDepth) }
+                        for (arg in expression.arguments) {
+                            visitExpression(arg, functionDepth)
+                        }
                     }
                 }
 
                 is MemberExpression -> {
-                    rootIdentifier(expression.base)
-                        ?.takeIf(::isUpperCamelClassCandidate)
-                        ?.let(classLikeNames::add)
+                    // Only the innermost MemberExpression whose base is an Identifier needs the
+                    // class-like check; visiting expression.base traverses all nested members in O(1)/node.
+                    val baseId = expression.base as? Identifier
+                    if (baseId != null && isUpperCamelClassCandidate(baseId.name)) {
+                        classLikeNames.add(baseId.name)
+                    }
                     visitExpression(expression.base, functionDepth)
                 }
                 is IndexExpression -> {
@@ -332,15 +432,29 @@ object DocumentFactsCollector {
                     expression.right?.let { visitExpression(it, functionDepth) }
                 }
 
-                is TableConstructorExpression -> expression.fields.forEach { visitTableKey(it, functionDepth) }
-                is ArrayConstructorExpression -> expression.values.forEach { visitExpression(it, functionDepth) }
+                is TableConstructorExpression -> {
+                    for (field in expression.fields) {
+                        visitTableKey(field, functionDepth)
+                    }
+                }
+                is ArrayConstructorExpression -> {
+                    for (v in expression.values) {
+                        visitExpression(v, functionDepth)
+                    }
+                }
                 is LambdaDeclaration -> withAliasScope {
-                    expression.params.forEach { declareLocalAlias(it.name, null) }
+                    for (param in expression.params) {
+                        declareLocalName(param.name)
+                        declareLocalAlias(param.name, null)
+                    }
                     visitExpression(expression.expression, functionDepth + 1)
                 }
                 is FunctionDeclaration -> expression.body?.let { body ->
                     withAliasScope(isFunctionBoundary = true) {
-                        expression.params.forEach { declareLocalAlias(it.name, null) }
+                        for (param in expression.params) {
+                            declareLocalName(param.name)
+                            declareLocalAlias(param.name, null)
+                        }
                         visitBlock(body, functionDepth + 1)
                     }
                 }
@@ -352,40 +466,43 @@ object DocumentFactsCollector {
             visitExpression(field.value, functionDepth)
         }
 
-        private fun rootIdentifier(expression: ExpressionNode): String? {
-            return when (expression) {
-                is Identifier -> expression.name
-                is MemberExpression -> rootIdentifier(expression.base)
-                else -> null
-            }
-        }
-
         private fun collectCallFacts(call: CallExpression, isTopLevel: Boolean) {
             val callBase = effectiveCallBase(call)
             if (isLuaJavaHelperColonMember(callBase)) {
                 return
             }
-            val calleeName = calleeName(callBase) ?: return
-            when {
-                // Bare `require` resolves through the alias tombstones too: the file-scope
-                // seed makes it true unless a local re-bind wrote a false tombstone over
-                // the name (`local require = print; require("x")` must NOT fabricate a
-                // require fact). A hard-coded name check would short-circuit that lookup.
-                isRequireAliasCall(calleeName) ->
-                    collectRequireFact(call)
-                calleeName == "module" -> extractLegacyModuleCall(call, isTopLevel)?.let { fact ->
-                    legacyModuleCalls += fact
-                    addModuleNameCandidate(
-                        moduleName = fact.moduleName,
-                        source = DocumentFacts.ModuleNameCandidateSource.LEGACY_MODULE_CALL,
-                        range = fact.range
-                    )
-                    if (fact.isTopLevel) {
-                        topLevelSegmentTriggers += fact
+            when (callBase) {
+                is Identifier -> {
+                    val calleeName = callBase.name
+                    when {
+                        // Bare `require` resolves through the alias tombstones too: the file-scope
+                        // seed makes it true unless a local re-bind wrote a false tombstone over
+                        // the name (`local require = print; require("x")` must NOT fabricate a
+                        // require fact). A hard-coded name check would short-circuit that lookup.
+                        isRequireAliasCall(calleeName) -> collectRequireFact(call)
+                        calleeName == "module" -> extractLegacyModuleCall(call, isTopLevel)?.let { fact ->
+                            legacyModuleCalls += fact
+                            addModuleNameCandidate(
+                                moduleName = fact.moduleName,
+                                source = DocumentFacts.ModuleNameCandidateSource.LEGACY_MODULE_CALL,
+                                range = fact.range
+                            )
+                            if (fact.isTopLevel) {
+                                topLevelSegmentTriggers += fact
+                            }
+                        }
+                        else -> jvmClassLoadKindForIdentifier(calleeName)?.let { kind ->
+                            collectJvmClassLoadFact(call, kind)
+                        }
                     }
                 }
-                else -> jvmClassLoadKindForCallee(calleeName)?.let { kind ->
-                    collectJvmClassLoadFact(call, calleeName, kind)
+                is MemberExpression -> {
+                    if (callBase.indexer != ".") return
+                    val baseId = callBase.base as? Identifier ?: return
+                    if (baseId.name != "luajava") return
+                    val helperKind = LUA_JAVA_HELPER_KINDS[callBase.identifier.name] ?: return
+                    if (hasAnyAlias && isAliasDeclared("luajava")) return
+                    collectJvmClassLoadFact(call, helperKind)
                 }
             }
         }
@@ -431,14 +548,17 @@ object DocumentFactsCollector {
                     // require-alias tombstone BEFORE the alias-kind skip so a prior true
                     // (`local r = require` then `local r = require "r"`) does not leak
                     // through the re-bind. The null-kind shadow skip itself stays.
-                    requireAliasScopes.last()[identifier.name] = false
+                    currentRequireAliasScope()[identifier.name] = false
                     return@forEachIndexed
                 }
                 // `local r = require` binds the bare global loader: calls through r are
                 // require facts, not unknown callees. A rebind whose RHS still READS
                 // bare require (local require = require or print — polyfill idiom)
                 // keeps the seed alive; anything else retires it.
-                requireAliasScopes.last()[identifier.name] = readsBareRequire(value)
+                val readsReq = readsBareRequire(value)
+                if (readsReq || isRequireAliasMentioned(identifier.name)) {
+                    currentRequireAliasScope()[identifier.name] = readsReq
+                }
                 declareLocalAlias(identifier.name, value?.let(::jvmClassLoadKindForAliasExpression))
             }
         }
@@ -463,7 +583,10 @@ object DocumentFactsCollector {
                 // Mirror assignAlias's boundary targeting: a bare rebind inside a nested
                 // block rewrites the OUTER scope's registration, so the tombstone must be
                 // written where the alias entry lives (adversarial audit wave X).
-                requireAliasScopeForWrite(identifier.name)[identifier.name] = readsBareRequire(value)
+                val readsReq = readsBareRequire(value)
+                if (readsReq || isRequireAliasMentioned(identifier.name)) {
+                    requireAliasScopeForWrite(identifier.name)[identifier.name] = readsReq
+                }
                 assignAlias(identifier.name, value?.let(::jvmClassLoadKindForAliasExpression))
             }
         }
@@ -499,10 +622,12 @@ object DocumentFactsCollector {
             // Non-local `function r() end` re-binds through assignAlias's boundary
             // targeting — the tombstone must land on the same scope, not last() (the
             // do-block tombstone would pop while the null-kind shadow persists).
-            if (function.isLocal) {
-                requireAliasScopes.last()[identifier.name] = false
-            } else {
-                requireAliasScopeForWrite(identifier.name)[identifier.name] = false
+            if (isRequireAliasMentioned(identifier.name)) {
+                if (function.isLocal) {
+                    currentRequireAliasScope()[identifier.name] = false
+                } else {
+                    requireAliasScopeForWrite(identifier.name)[identifier.name] = false
+                }
             }
             if (function.isLocal) {
                 declareLocalAlias(identifier.name, null)
@@ -512,32 +637,45 @@ object DocumentFactsCollector {
         }
 
         private fun declareLocalAlias(aliasName: String, kind: DocumentFacts.JvmClassLoadKind?) {
-            aliasScopes.last()[aliasName] = kind
+            if (kind != null || hasAnyAlias || aliasName == "import" || aliasName == "luajava") {
+                hasAnyAlias = true
+                currentAliasScope()[aliasName] = kind
+            }
             // Params, loop vars, and every other local binding tombstone the require
             // alias unless THIS scope already bound it to the bare global loader
             // (the bare-require true writers run immediately before this call).
-            if (requireAliasScopes.last()[aliasName] != true) {
-                requireAliasScopes.last()[aliasName] = false
+            if (isRequireAliasMentioned(aliasName) && requireAliasScopes.last()?.get(aliasName) != true) {
+                currentRequireAliasScope()[aliasName] = false
             }
         }
 
         private fun assignAlias(aliasName: String, kind: DocumentFacts.JvmClassLoadKind?) {
-            val boundaryIndex = functionAliasBoundaries.lastOrNull() ?: 0
-            val targetScope = (aliasScopes.lastIndex downTo boundaryIndex)
-                .firstOrNull { aliasName in aliasScopes[it] }
-                ?.let { aliasScopes[it] }
-                ?: aliasScopes[boundaryIndex]
+            if (kind == null && !hasAnyAlias && aliasName != "import" && aliasName != "luajava") {
+                return
+            }
+            hasAnyAlias = true
+            val boundaryIndex = if (functionAliasBoundaries.isEmpty()) 0 else functionAliasBoundaries[functionAliasBoundaries.lastIndex]
+            var targetIdx = boundaryIndex
+            for (i in aliasScopes.lastIndex downTo boundaryIndex) {
+                val scope = aliasScopes[i] ?: continue
+                if (aliasName in scope) {
+                    targetIdx = i
+                    break
+                }
+            }
+            val targetScope = aliasScopes[targetIdx]
+                ?: HashMap<String, DocumentFacts.JvmClassLoadKind?>(4).also { aliasScopes[targetIdx] = it }
             targetScope[aliasName] = kind
         }
 
-        private inline fun <T> withAliasScope(
+        private inline fun <T> withAliasScopeOnly(
             isFunctionBoundary: Boolean = false,
             block: () -> T
         ): T {
-            aliasScopes += mutableMapOf()
-            requireAliasScopes.add(mutableMapOf())
+            aliasScopes.add(null)
+            requireAliasScopes.add(null)
             if (isFunctionBoundary) {
-                functionAliasBoundaries += aliasScopes.lastIndex
+                functionAliasBoundaries.add(aliasScopes.lastIndex)
             }
             return try {
                 block()
@@ -550,6 +688,28 @@ object DocumentFactsCollector {
             }
         }
 
+        private inline fun <T> withAliasScope(
+            isFunctionBoundary: Boolean = false,
+            block: () -> T
+        ): T {
+            localScopes.add(null)
+            aliasScopes.add(null)
+            requireAliasScopes.add(null)
+            if (isFunctionBoundary) {
+                functionAliasBoundaries.add(aliasScopes.lastIndex)
+            }
+            return try {
+                block()
+            } finally {
+                if (isFunctionBoundary) {
+                    functionAliasBoundaries.removeAt(functionAliasBoundaries.lastIndex)
+                }
+                aliasScopes.removeAt(aliasScopes.lastIndex)
+                requireAliasScopes.removeAt(requireAliasScopes.lastIndex)
+                localScopes.removeAt(localScopes.lastIndex)
+            }
+        }
+
         private fun jvmClassLoadKindForAliasExpression(expression: ExpressionNode): DocumentFacts.JvmClassLoadKind? {
             if (extractRequireString(expression) == "import") {
                 return DocumentFacts.JvmClassLoadKind.IMPORT_CALL
@@ -557,55 +717,76 @@ object DocumentFactsCollector {
             if (isLuaJavaHelperColonMember(expression)) {
                 return null
             }
-            val resolvedName = calleeName(expression) ?: return null
-            return jvmClassLoadKindForCallee(resolvedName)
+            return when (expression) {
+                is Identifier -> jvmClassLoadKindForIdentifier(expression.name)
+                is MemberExpression -> {
+                    if (expression.indexer != ".") return null
+                    val baseId = expression.base as? Identifier ?: return null
+                    if (baseId.name != "luajava") return null
+                    val helperKind = LUA_JAVA_HELPER_KINDS[expression.identifier.name] ?: return null
+                    if (hasAnyAlias && isAliasDeclared("luajava")) null else helperKind
+                }
+                else -> null
+            }
         }
 
         private fun isLuaJavaHelperColonMember(expression: ExpressionNode): Boolean {
             val member = expression as? MemberExpression ?: return false
             return member.indexer == ":" &&
-                member.identifier.name in luaJavaHelperKinds &&
+                member.identifier.name in LUA_JAVA_HELPER_KINDS &&
                 identifierName(member.base) == "luajava"
         }
 
-        private fun jvmClassLoadKindForCallee(calleeName: String): DocumentFacts.JvmClassLoadKind? {
-            for (scope in aliasScopes.asReversed()) {
-                if (calleeName in scope) {
-                    return scope[calleeName]
+        private fun jvmClassLoadKindForIdentifier(calleeName: String): DocumentFacts.JvmClassLoadKind? {
+            if (hasAnyAlias) {
+                for (i in aliasScopes.lastIndex downTo 0) {
+                    val scope = aliasScopes[i] ?: continue
+                    if (calleeName in scope) {
+                        return scope[calleeName]
+                    }
                 }
             }
-            if (calleeName.startsWith("luajava.") && isAliasDeclared("luajava")) {
-                return null
-            }
-            return when (calleeName) {
-                "import" -> DocumentFacts.JvmClassLoadKind.IMPORT_CALL
-                else -> calleeName
-                    .removePrefix("luajava.")
-                    .takeIf { calleeName.startsWith("luajava.") }
-                    ?.let(luaJavaHelperKinds::get)
-                    ?: null
-            }
+            return if (calleeName == "import") DocumentFacts.JvmClassLoadKind.IMPORT_CALL else null
         }
 
         private fun isAliasDeclared(aliasName: String): Boolean {
-            return aliasScopes.asReversed().any { aliasName in it }
+            for (i in aliasScopes.lastIndex downTo 0) {
+                val scope = aliasScopes[i] ?: continue
+                if (aliasName in scope) return true
+            }
+            return false
+        }
+
+        private fun isRequireAliasMentioned(name: String): Boolean {
+            for (i in requireAliasScopes.lastIndex downTo 0) {
+                val scope = requireAliasScopes[i] ?: continue
+                if (name in scope) return true
+            }
+            return false
         }
 
         /**
          * True when [calleeName] is bound to the bare global `require` in the nearest
          * scope that mentions it. Tombstoned rebinds (false) retire outward visibility,
-         * mirroring [jvmClassLoadKindForCallee]'s asReversed walk.
+         * mirroring [jvmClassLoadKindForIdentifier]'s innermost-to-outermost walk.
          */
         private fun requireAliasScopeForWrite(aliasName: String): MutableMap<String, Boolean> {
-            val boundaryIndex = functionAliasBoundaries.lastOrNull() ?: 0
-            return (requireAliasScopes.lastIndex downTo boundaryIndex)
-                .firstOrNull { aliasName in requireAliasScopes[it] }
-                ?.let { requireAliasScopes[it] }
-                ?: requireAliasScopes[boundaryIndex]
+            val boundaryIndex = if (functionAliasBoundaries.isEmpty()) 0 else functionAliasBoundaries[functionAliasBoundaries.lastIndex]
+            var targetIdx = boundaryIndex
+            for (i in requireAliasScopes.lastIndex downTo boundaryIndex) {
+                val scope = requireAliasScopes[i] ?: continue
+                if (aliasName in scope) {
+                    targetIdx = i
+                    break
+                }
+            }
+            return requireAliasScopes[targetIdx]
+                ?: HashMap<String, Boolean>(4).also { requireAliasScopes[targetIdx] = it }
         }
 
         private fun isRequireAliasCall(calleeName: String): Boolean {
-            for (scope in requireAliasScopes.asReversed()) {
+            for (i in requireAliasScopes.lastIndex downTo 0) {
+                val scope = requireAliasScopes[i] ?: continue
                 if (calleeName in scope) {
                     return scope.getValue(calleeName)
                 }
@@ -615,7 +796,6 @@ object DocumentFactsCollector {
 
         private fun collectJvmClassLoadFact(
             call: CallExpression,
-            calleeName: String,
             kind: DocumentFacts.JvmClassLoadKind
         ) {
             val targets = when (kind) {
@@ -763,22 +943,14 @@ object DocumentFactsCollector {
         (expression as? Identifier)?.name
 
     private fun isUpperCamelClassCandidate(name: String): Boolean {
-        return name.isNotEmpty() && name.first().isUpperCase() &&
-            name.first().isLetter() && name.all { it.isLetterOrDigit() || it == '_' }
-    }
-
-    private fun calleeName(expression: ExpressionNode): String? {
-        return when (expression) {
-            is Identifier -> expression.name
-            is MemberExpression -> {
-                if (expression.indexer != ".") {
-                    return null
-                }
-                val base = calleeName(expression.base) ?: return null
-                "$base.${expression.identifier.name}"
-            }
-            else -> null
+        if (name.isEmpty()) return false
+        val first = name[0]
+        if (!first.isUpperCase() || !first.isLetter()) return false
+        for (i in 1 until name.length) {
+            val ch = name[i]
+            if (!ch.isLetterOrDigit() && ch != '_') return false
         }
+        return true
     }
 
     private fun effectiveCallBase(call: CallExpression): ExpressionNode {
@@ -797,6 +969,10 @@ object DocumentFactsCollector {
     }
 
     private fun callArguments(call: CallExpression): List<ExpressionNode> {
+        val base = call.base
+        if (base !is StringCallExpression && base !is TableCallExpression) {
+            return call.arguments
+        }
         return buildList {
             fun appendFrom(expression: ExpressionNode) {
                 when (expression) {
@@ -889,7 +1065,8 @@ object DocumentFactsCollector {
 
     private fun extractRequireString(expression: ExpressionNode): String? {
         val call = expression as? CallExpression ?: return null
-        if (calleeName(effectiveCallBase(call)) != "require") {
+        val base = effectiveCallBase(call) as? Identifier ?: return null
+        if (base.name != "require") {
             return null
         }
         return extractStringArgument(call)
@@ -1008,38 +1185,71 @@ object DocumentFactsCollector {
         environmentSegments: List<DocumentFacts.EnvironmentSegment>,
         exportWriteAnchors: List<DocumentFacts.ExportWriteAnchor>
     ): String {
-        val payload = buildString {
+        val payload = StringBuilder(256).apply {
             append("path=")
             append(path.value)
             append('\n')
             append("moduleNameCandidates=")
-            append(moduleNameCandidates.joinToString("|") { "${it.source}:${it.moduleName}" })
+            for (i in moduleNameCandidates.indices) {
+                if (i > 0) append('|')
+                val it = moduleNameCandidates[i]
+                append(it.source).append(':').append(it.moduleName)
+            }
             append('\n')
             append("requires=")
-            append(requires.joinToString("|") { it.moduleName })
+            for (i in requires.indices) {
+                if (i > 0) append('|')
+                append(requires[i].moduleName)
+            }
             append('\n')
             append("dynamicRequires=")
-            append(dynamicRequires.joinToString("|") { it.kind.name })
+            for (i in dynamicRequires.indices) {
+                if (i > 0) append('|')
+                append(dynamicRequires[i].kind.name)
+            }
             append('\n')
             append("legacyModuleCalls=")
-            append(legacyModuleCalls.joinToString("|") { "${it.moduleName}:${it.mode}:${it.isTopLevel}" })
+            for (i in legacyModuleCalls.indices) {
+                if (i > 0) append('|')
+                val it = legacyModuleCalls[i]
+                append(it.moduleName).append(':').append(it.mode).append(':').append(it.isTopLevel)
+            }
             append('\n')
             append("sourceImports=")
-            append(sourceImports.joinToString("|") { it.target })
+            for (i in sourceImports.indices) {
+                if (i > 0) append('|')
+                append(sourceImports[i].target)
+            }
             append('\n')
             append("jvmClassLoads=")
-            append(jvmClassLoads.joinToString("|") { "${it.kind}:${it.target}" })
+            for (i in jvmClassLoads.indices) {
+                if (i > 0) append('|')
+                val it = jvmClassLoads[i]
+                append(it.kind).append(':').append(it.target)
+            }
             append('\n')
             append("returnHint=")
             append(returnHint.kind)
             append(':')
-            append(returnHint.identifierName.orEmpty())
+            returnHint.identifierName?.let { append(it) }
             append('\n')
             append("environmentSegments=")
-            append(environmentSegments.joinToString("|") { it.mode.name })
+            for (i in environmentSegments.indices) {
+                if (i > 0) append('|')
+                append(environmentSegments[i].mode.name)
+            }
             append('\n')
             append("exportWriteAnchors=")
-            append(exportWriteAnchors.joinToString("|") { "${it.kind}:${it.rootIdentifier}:${it.accessPath.joinToString(".")}" })
+            for (i in exportWriteAnchors.indices) {
+                if (i > 0) append('|')
+                val it = exportWriteAnchors[i]
+                append(it.kind).append(':').append(it.rootIdentifier).append(':')
+                val accessPath = it.accessPath
+                for (j in accessPath.indices) {
+                    if (j > 0) append('.')
+                    append(accessPath[j])
+                }
+            }
         }
         return workspaceFingerprintHash(payload)
     }

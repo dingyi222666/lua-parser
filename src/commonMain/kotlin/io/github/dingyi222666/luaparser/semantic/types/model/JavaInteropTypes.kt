@@ -35,7 +35,7 @@ data class JavaTypeName(
 
     @Deprecated("Unused API surface; no in-repo caller.")
     val hasInnerClassName: Boolean
-        get() = innerClassNames.isNotEmpty()
+        get() = simpleNames.size > 1
 }
 
 data class JavaClassType(

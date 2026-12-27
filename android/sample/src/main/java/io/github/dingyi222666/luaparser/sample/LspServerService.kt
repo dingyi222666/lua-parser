@@ -5,10 +5,12 @@ import android.content.pm.ServiceInfo
 import android.app.NotificationManager
 import android.app.NotificationChannel
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.IBinder
@@ -16,12 +18,14 @@ import android.util.Log
 import io.github.dingyi222666.luaparser.lsp.LuaLanguageServer
 import io.github.dingyi222666.luaparser.lsp.LuaLanguageService
 import io.github.dingyi222666.luaparser.lsp.LuaLanguageServerLauncher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -45,10 +49,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * each server owns its open-document overlays, workspace snapshot and client
  * reference, and a second `initialize` on a shared instance would fail.
  *
- * Lifecycle: [MainActivity] starts this service before connecting; the client
- * side ([MainActivity]'s CustomConnectProvider stream provider) retries until
- * the socket appears. [onDestroy] closes the listener and cancels every live
- * connection (the lsp4j reading loops exit with their streams).
+ * Lifecycle: [MainActivity] starts this service via [ensureStarted] and awaits
+ * [awaitSocketReady] before connecting so `LspEditor.connectWithTimeout()` does
+ * not race ahead of `LocalServerSocket(SOCKET_NAME)` binding and incur a 1s
+ * retry delay on `ECONNREFUSED`. [onDestroy] resets readiness, closes the
+ * listener and cancels every live connection (the lsp4j reading loops exit with
+ * their streams).
  */
 class LspServerService : Service() {
 
@@ -67,8 +73,145 @@ class LspServerService : Service() {
          */
         const val SOCKET_NAME = "lua-lsp"
 
+        /**
+         * Bounded wait for [awaitSocketReady] so a failed or killed service
+         * can never block the caller indefinitely.
+         */
+        const val DEFAULT_READY_TIMEOUT_MS = 5_000L
+
         /** Live workspace-build status for the app UI ("PARSING 5/12", ...). */
         val buildProgress = kotlinx.coroutines.flow.MutableStateFlow("indexing: starting")
+
+        private enum class SocketState {
+            IDLE,
+            STARTING,
+            READY,
+            FAILED
+        }
+
+        private val readyLock = Any()
+        private var socketState: SocketState = SocketState.IDLE
+        private var activeOwner: LspServerService? = null
+        private var socketReadyDeferred: CompletableDeferred<Boolean> = CompletableDeferred()
+
+        /** True while [SOCKET_NAME] is bound and ready to accept connections. */
+        val isSocketReady: Boolean
+            get() = synchronized(readyLock) { socketState == SocketState.READY }
+
+        /** True while the service is either starting up or already bound. */
+        val isActive: Boolean
+            get() = synchronized(readyLock) {
+                socketState == SocketState.STARTING || socketState == SocketState.READY
+            }
+
+        /**
+         * Starts [LspServerService] and prepares readiness tracking for a fresh
+         * bind if the service is currently idle or failed. If the socket is
+         * already bound, readiness stays signaled so [awaitSocketReady] returns
+         * immediately without waiting.
+         */
+        fun ensureStarted(context: Context) {
+            val startedFreshDeferred: CompletableDeferred<Boolean>? = synchronized(readyLock) {
+                when (socketState) {
+                    SocketState.READY, SocketState.STARTING -> null
+                    SocketState.IDLE -> {
+                        socketState = SocketState.STARTING
+                        socketReadyDeferred
+                    }
+                    SocketState.FAILED -> {
+                        val fresh = CompletableDeferred<Boolean>()
+                        socketReadyDeferred = fresh
+                        socketState = SocketState.STARTING
+                        fresh
+                    }
+                }
+            }
+            try {
+                context.startService(Intent(context, LspServerService::class.java))
+            } catch (failure: Throwable) {
+                if (startedFreshDeferred != null) {
+                    synchronized(readyLock) {
+                        if (
+                            socketReadyDeferred === startedFreshDeferred &&
+                            socketState == SocketState.STARTING &&
+                            activeOwner == null
+                        ) {
+                            socketState = SocketState.FAILED
+                            startedFreshDeferred.complete(false)
+                        }
+                    }
+                }
+                throw failure
+            }
+        }
+
+        /**
+         * Suspends until [LocalServerSocket] is bound and listening on
+         * [SOCKET_NAME], or until bind fails, the service is destroyed before
+         * binding, or [timeoutMs] elapses.
+         *
+         * Returns `true` immediately (0ms, no suspension) when already bound.
+         */
+        suspend fun awaitSocketReady(timeoutMs: Long = DEFAULT_READY_TIMEOUT_MS): Boolean {
+            val deferred = synchronized(readyLock) {
+                if (socketState == SocketState.READY) return true
+                if (socketState == SocketState.FAILED) return false
+                socketReadyDeferred
+            }
+            return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+        }
+
+        private fun markStarting(owner: LspServerService) {
+            synchronized(readyLock) {
+                activeOwner = owner
+                if (socketState != SocketState.READY) {
+                    if (socketReadyDeferred.isCompleted) {
+                        socketReadyDeferred = CompletableDeferred()
+                    }
+                    socketState = SocketState.STARTING
+                }
+            }
+        }
+
+        private fun markSocketReady(owner: LspServerService) {
+            synchronized(readyLock) {
+                activeOwner = owner
+                val previousState = socketState
+                socketState = SocketState.READY
+                if (previousState != SocketState.READY && socketReadyDeferred.isCompleted) {
+                    socketReadyDeferred = CompletableDeferred(true)
+                } else {
+                    socketReadyDeferred.complete(true)
+                }
+            }
+        }
+
+        private fun markSocketFailed(owner: LspServerService) {
+            synchronized(readyLock) {
+                if (activeOwner === owner || activeOwner == null) {
+                    activeOwner = null
+                    socketState = SocketState.FAILED
+                    socketReadyDeferred.complete(false)
+                }
+            }
+        }
+
+        private fun markSocketClosed(owner: LspServerService) {
+            synchronized(readyLock) {
+                if (activeOwner === owner) {
+                    activeOwner = null
+                    val previous = socketReadyDeferred
+                    socketReadyDeferred = CompletableDeferred()
+                    socketState = SocketState.IDLE
+                    // Unblock any current waiter if the service was destroyed
+                    // before LocalServerSocket finished binding.
+                    if (!previous.isCompleted) {
+                        previous.complete(false)
+                    }
+                }
+            }
+        }
+
         private const val CHANNEL_ID = "lsp-server"
         private const val NOTIFICATION_ID = 42
 
@@ -98,10 +241,13 @@ class LspServerService : Service() {
         latestStartId = startId
         lifecycleHandler.removeCallbacks(stopWhenIdle)
         lifecycleHandler.postDelayed(stopWhenIdle, 60_000)
-        promoteToForeground()
+        // Dispatch socket binding before foreground notification IPC so
+        // LocalServerSocket(SOCKET_NAME) opens as early as possible on cold start.
         if (acceptLoopRunning.compareAndSet(false, true)) {
+            markStarting(this)
             scope.launch { acceptLoop() }
         }
+        promoteToForeground()
         // Not sticky: the Activity restarts the service on its next connect.
         return START_NOT_STICKY
     }
@@ -114,19 +260,19 @@ class LspServerService : Service() {
      */
     private fun promoteToForeground() {
         val manager = getSystemService(NotificationManager::class.java)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                android.app.NotificationChannel(CHANNEL_ID, "Lua language server", android.app.NotificationManager.IMPORTANCE_MIN)
+                NotificationChannel(CHANNEL_ID, "Lua language server", NotificationManager.IMPORTANCE_MIN)
             )
         }
-        val notification = androidx.core.app.NotificationCompat.Builder(this, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentTitle("Lua language server")
             .setContentText("Indexing workspace")
             .setOngoing(true)
             .build()
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -142,38 +288,59 @@ class LspServerService : Service() {
     private suspend fun acceptLoop() {
         val listener = try {
             synchronized(listenerLock) {
-                if (!acceptLoopRunning.get()) return
-                LocalServerSocket(SOCKET_NAME).also { serverSocket = it }
+                if (!acceptLoopRunning.get()) {
+                    markSocketClosed(this)
+                    return
+                }
+                LocalServerSocket(SOCKET_NAME).also {
+                    serverSocket = it
+                    // LocalServerSocket(name) has already completed bind() and
+                    // listen() in the kernel, so clients can connect immediately
+                    // without hitting ECONNREFUSED.
+                    markSocketReady(this)
+                }
             }
         } catch (failure: IOException) {
             Log.e(TAG, "cannot bind LocalServerSocket \"$SOCKET_NAME\"", failure)
             acceptLoopRunning.set(false)
+            markSocketFailed(this)
             stopSelf()
             return
         }
         Log.d(TAG, "Lua LSP listening on abstract local socket \"$SOCKET_NAME\"")
 
-        while (acceptLoopRunning.get()) {
-            val client = try {
-                listener.accept()
-            } catch (_: IOException) {
-                // Expected shutdown path: onDestroy closed the listener.
-                break
+        try {
+            while (acceptLoopRunning.get()) {
+                val client = try {
+                    listener.accept()
+                } catch (_: IOException) {
+                    // Expected shutdown path: onDestroy closed the listener.
+                    break
+                }
+                // NOTE: never call client.remoteSocketAddress here — LocalSocket
+                // throws UnsupportedOperationException for abstract-namespace
+                // sockets (device-verified crash).
+                Log.i(TAG, "LSP client connected")
+                clients += client
+                lifecycleHandler.removeCallbacks(stopWhenIdle)
+                if (!acceptLoopRunning.get()) {
+                    clients.remove(client)
+                    client.close()
+                    break
+                }
+                val job = scope.launch { serve(client) }
+                connections += job
+                job.invokeOnCompletion { connections.remove(job) }
             }
-            // NOTE: never call client.remoteSocketAddress here — LocalSocket
-            // throws UnsupportedOperationException for abstract-namespace
-            // sockets (device-verified crash).
-            Log.i(TAG, "LSP client connected")
-            clients += client
-            lifecycleHandler.removeCallbacks(stopWhenIdle)
-            if (!acceptLoopRunning.get()) {
-                clients.remove(client)
-                client.close()
-                break
+        } finally {
+            synchronized(listenerLock) {
+                markSocketClosed(this)
+                if (serverSocket === listener) {
+                    runCatching { listener.close() }
+                    serverSocket = null
+                }
             }
-            val job = scope.launch { serve(client) }
-            connections += job
-            job.invokeOnCompletion { connections.remove(job) }
+            acceptLoopRunning.set(false)
         }
     }
 
@@ -228,6 +395,7 @@ class LspServerService : Service() {
         acceptLoopRunning.set(false)
         lifecycleHandler.removeCallbacksAndMessages(null)
         synchronized(listenerLock) {
+            markSocketClosed(this)
             // Closing another thread's fd alone need not interrupt accept on
             // Android. Wake it first so the abstract socket name is released.
             if (serverSocket != null) {

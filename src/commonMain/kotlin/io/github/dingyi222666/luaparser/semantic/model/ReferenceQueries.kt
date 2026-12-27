@@ -83,7 +83,8 @@ internal class ReferenceQueries(
                     }
             }
 
-            is MemberExpression -> resolveMemberUsage(node)
+            is MemberExpression ->
+                if (rangeContains(node.identifier.range, position)) resolveMemberUsage(node) else null
             else -> importedSymbol?.let(::toImportedSymbol)
         }
     }
@@ -879,7 +880,7 @@ internal class ReferenceQueries(
         return declarationCovering(
             covers = { isPositionWithin(it.start, it.end, position) },
             rangeOf = this::declarationSiteRange,
-            originFilter = null,
+            originFilter = { it.origin != DeclarationOrigin.BUILTIN },
             comparator = compareBy(
                 { declarationRank(it.first) }, { rangeSpan(it.second) }, { it.first.id.value }
             )
@@ -910,6 +911,7 @@ internal class ReferenceQueries(
     }
 
     private var sharedGlobalsCache: List<WorkspaceImportedSymbol>? = null
+    private var loadlayoutGlobalsByNameCache: Map<String, WorkspaceImportedSymbol>? = null
 
     /**
      * AndroLua project scripts share one Lua global environment: chunk-level globals
@@ -989,6 +991,13 @@ internal class ReferenceQueries(
     private fun importedSymbolAt(position: Position, node: BaseASTNode?): WorkspaceImportedSymbol? =
         (node as? Identifier)?.let { importedSymbolNamed(it.name, position) }
 
+    private fun loadlayoutInjectedGlobalByName(name: String): WorkspaceImportedSymbol? {
+        val cached = loadlayoutGlobalsByNameCache ?: loadlayoutInjectedGlobalSymbols()
+            .associateBy { it.alias }
+            .also { loadlayoutGlobalsByNameCache = it }
+        return cached[name]
+    }
+
     private fun importedSymbolNamed(name: String, position: Position): WorkspaceImportedSymbol? {
         if (name.isBlank()) {
             return null
@@ -998,6 +1007,7 @@ internal class ReferenceQueries(
         }
         return workspaceContext.importedSymbols[name]
             ?: workspaceContext.resolveImportedSymbol?.invoke(name)
+            ?: loadlayoutInjectedGlobalByName(name)
     }
 
     private fun toImportedSymbol(imported: WorkspaceImportedSymbol): Symbol {

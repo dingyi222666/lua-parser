@@ -45,7 +45,17 @@ object WorkspaceModuleGraphBuilder {
         val dynamicRequireSites = linkedMapOf<VirtualPath, List<WorkspaceModuleGraph.DynamicRequireSite>>()
         val reverseDependencies = linkedMapOf<VirtualPath, MutableSet<VirtualPath>>()
 
-        graphFiles.forEach { (path, snapshot) ->
+        // Builtin overlays have no require/import edges; skip reading their documentFacts so
+        // precompiled lazy builtin FileSnapshots are never materialized during graph builds.
+        val dependencySources = linkedMapOf<VirtualPath, WorkspaceSnapshot.FileSnapshot>()
+        dependencySources.putAll(files)
+        extraProviders.forEach { (path, snapshot) ->
+            if (path !in dependencySources && path !in builtinOverlay.providerModules) {
+                dependencySources[path] = snapshot
+            }
+        }
+
+        dependencySources.forEach { (path, snapshot) ->
             val facts = snapshot.documentFacts
             if (facts == null) { return@forEach }
 
@@ -66,7 +76,7 @@ object WorkspaceModuleGraphBuilder {
                 // a claim was lost to an overlay/extra conflict.
                 val provider = activeProviders[requireFact.moduleName]
                     ?: findOverlayProvider(requireFact.moduleName, builtinOverlay)
-                    ?: findAlyLayoutProviderIn(requireFact.moduleName, graphFiles.keys)
+                    ?: findAlyLayoutProviderIn(requireFact.moduleName, files.keys)
                 if (provider == null) {
                     unresolved += WorkspaceModuleGraph.UnresolvedRequire(consumerPath = path, moduleName = requireFact.moduleName, range = requireFact.range)
                 } else {
@@ -90,7 +100,13 @@ object WorkspaceModuleGraphBuilder {
             }
         }
 
-        val components = computeStronglyConnectedComponents(paths = graphFiles.keys, resolvedDependencies = resolvedDependencies)
+        // Edge-less overlay and extra-provider nodes can never participate in a multi-file SCC.
+        // Run Tarjan only over workspace files and any extra providers that actually have outgoing edges.
+        val sccPaths = linkedSetOf<VirtualPath>().apply {
+            addAll(files.keys)
+            addAll(resolvedDependencies.keys)
+        }
+        val components = computeStronglyConnectedComponents(paths = sccPaths, resolvedDependencies = resolvedDependencies)
         val componentByFile = linkedMapOf<VirtualPath, Set<VirtualPath>>()
         components.forEach { component -> component.forEach { path -> componentByFile[path] = component } }
 

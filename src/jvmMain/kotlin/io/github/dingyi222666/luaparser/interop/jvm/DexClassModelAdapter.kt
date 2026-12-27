@@ -20,6 +20,97 @@ import io.github.dingyi222666.luaparser.semantic.types.model.ModuleType
 import io.github.dingyi222666.luaparser.semantic.types.model.PrimitiveType
 import io.github.dingyi222666.luaparser.semantic.types.model.Type
 import io.github.dingyi222666.luaparser.semantic.types.model.UnknownType
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Lock-free-read concurrent bounded cache backed by [ConcurrentHashMap] + FIFO eviction queue.
+ *
+ * Reads never acquire a global monitor (unlike `Collections.synchronizedMap(LinkedHashMap(accessOrder = true))`).
+ * [getOrCompute] serializes same-key builders on a 16-way stripe without holding any map lock,
+ * allowing unrelated keys to assemble concurrently and avoiding `ConcurrentHashMap.computeIfAbsent`
+ * recursive-update deadlocks/exceptions.
+ */
+internal class ConcurrentBoundedCache<K : Any, V : Any>(
+    private val maxSize: Int
+) {
+    private val map = ConcurrentHashMap<K, V>()
+    private val insertionOrder = ConcurrentLinkedQueue<K>()
+    private val approxSize = AtomicInteger(0)
+    private val stripes = Array(16) { Any() }
+
+    operator fun get(key: K): V? = map[key]
+
+    operator fun set(key: K, value: V) {
+        put(key, value)
+    }
+
+    fun put(key: K, value: V): V? {
+        val previous = map.put(key, value)
+        if (previous == null) {
+            insertionOrder.offer(key)
+            if (approxSize.incrementAndGet() > maxSize) {
+                evictExcess()
+            }
+        }
+        return previous
+    }
+
+    fun putIfAbsent(key: K, value: V): V? {
+        val existing = map.putIfAbsent(key, value)
+        if (existing == null) {
+            insertionOrder.offer(key)
+            if (approxSize.incrementAndGet() > maxSize) {
+                evictExcess()
+            }
+        }
+        return existing
+    }
+
+    fun getOrCompute(key: K, build: () -> V): V {
+        map[key]?.let { return it }
+        val stripe = stripes[stripeIndex(key)]
+        synchronized(stripe) {
+            map[key]?.let { return it }
+            val built = build()
+            put(key, built)
+            return built
+        }
+    }
+
+    private fun evictExcess() {
+        while (approxSize.get() > maxSize) {
+            val oldest = insertionOrder.poll() ?: break
+            if (map.remove(oldest) != null) {
+                approxSize.decrementAndGet()
+            }
+        }
+    }
+
+    private fun stripeIndex(key: Any): Int {
+        var h = key.hashCode()
+        h = h xor (h ushr 16)
+        return h and (stripes.size - 1)
+    }
+}
+
+/**
+ * Class & nested-child resolution surface + unified revision caches for [DexClassModelAdapter].
+ *
+ * Implemented both by [DexLibraryMounter.DexLibrary] (lazy random-access `DexFile` lookups)
+ * and by the collection adapter used when callers pass an explicit `Collection<DexClass>`.
+ */
+internal interface DexClassResolver {
+    fun findClass(binaryName: String): DexClass?
+    fun directChildBinaryNames(parentSlashBinaryName: String): List<String>
+    fun cacheKeyFor(cls: DexClass): Any
+    val eagerMemberReferences: Boolean get() = true
+    val referenceTypes: ConcurrentHashMap<String, JavaClassType>
+    val classTypes: ConcurrentBoundedCache<Any, JavaClassType>
+    val moduleTypes: ConcurrentBoundedCache<Any, ModuleType>
+}
 
 /**
  * Adapter from raw dex class metadata ([DexClass], model in
@@ -28,97 +119,50 @@ import io.github.dingyi222666.luaparser.semantic.types.model.UnknownType
  * ([JavaClassType] / [ModuleType]), so dex classes flow through the identical
  * module-provider machinery (module tables with `__class`/`__call`, static vs
  * instance member surfaces, constructor overload sets, nested-type fields).
- *
- * All provider helpers are `private`, so their behaviors are mirrored here —
- * keep the two in sync:
- * - `javaClassToType` primitive table: numeric descriptors (B/S/I/J/F/D) and
- *   boxed numeric wrappers → [PrimitiveType.NUMBER], Z/[Boolean] → BOOLEAN,
- *   C plus String/CharSequence-family → STRING, V → VOID; every other `L...;`
- *   descriptor becomes a [JavaInstanceType] over a name-only shell.
- * - `shallowJavaClassTypeFor`: superclasses/interfaces are always shallow,
- *   name-only type references (android.jar shallow policy).
- * - `classModuleTypeFor` module shape: `__class`, `__call` when constructors
- *   exist, public static fields as module fields, static method overloads as
- *   module methods, nested types as module fields keyed by simple name.
- * - inner-class depth policy (`MAX_REFLECTED_INNER_CLASS_DEPTH = 1`): only
- *   direct `$` children are surfaced.
- * - `classModuleSimpleName` Lua-std collision guard: nested classes whose
- *   simple name collides with a std module name (`android.R$string`) claim the
- *   qualified `Outer.name` module name.
- *
- * Descriptor-driven dex classes carry no generic signatures, so
- * [JavaClassType.typeParameters] is always empty; dex L-references resolve
- * member-carrying surfaces only for classes present in the same dex set (see
- * [toJavaClassType]'s `dexClasses` parameter) — everything else stays a shell.
  */
 object DexClassModelAdapter {
-    /** Synchronized access-ordered LRU map bounded at [limit] entries (shared with [JvmClassModuleProvider]). */
-    internal fun <K, V> boundedCache(limit: Int): MutableMap<K, V> = java.util.Collections.synchronizedMap(
-        object : LinkedHashMap<K, V>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > limit
-        }
-    )
-
-    /**
-     * Per-key atomic compute over a [boundedCache] WITHOUT holding the map monitor
-     * during the (multi-second) computation: `Collections.synchronizedMap.computeIfAbsent`
-     * holds the map lock for the whole build, so a completion thread assembling a
-     * framework-class surface blocked the diagnostics worker (and every other cache
-     * toucher) for its entire duration — measured as monitor contention on the device.
-     * Striped locks serialize same-key builders (single computation preserved) while
-     * different keys build concurrently.
-     */
-    private val cacheStripes = Array(16) { Any() }
-
-    private fun <K, V> boundedCacheComputeOrPut(cache: MutableMap<K, V>, key: K, build: () -> V): V {
-        val existing = cache[key]
-        if (existing != null) return existing
-        val stripe = cacheStripes[kernelHash(key)]
-        synchronized(stripe) {
-            cache[key]?.let { return it }
-            val built = build()
-            cache[key] = built
-            return built
-        }
-    }
-
-    private fun kernelHash(key: Any?): Int {
-        var h = key?.hashCode() ?: 0
-        h = h xor (h ushr 16)
-        return h and (cacheStripes.size - 1)
-    }
-
     /** Identity (not structural) cache key: the wrapped value instance distinguishes entries. */
     private class IdentityKey<out T>(private val value: T) {
         override fun equals(other: Any?): Boolean = other is IdentityKey<*> && value === other.value
         override fun hashCode(): Int = System.identityHashCode(value)
     }
 
-    private class DexIndex(classes: Collection<DexClass>) : Map<String, DexClass> by classes.associateBy(DexClass::binaryName) {
-        // Index the complete nesting relation once per metadata revision. Each class lookup
-        // then visits its actual direct children, not the entire framework catalog.
-        val directChildren = classes.filter { '$' in it.binaryName }
-            .groupBy { it.binaryName.substringBeforeLast('$') }
-        val referenceTypes = java.util.concurrent.ConcurrentHashMap<String, JavaClassType>()
-        // The working set per diagnostics/completion pass is the transitive framework
-        // closure (Activity/Context/View/Widget chains + fixture classes, a few hundred
-        // entries). The former 128-entry bounds let a single completion sweep evict the
-        // checker's hot classes, forcing every live-diagnostics check to re-assemble
-        // dozens of DEX surfaces (measured 2.4s-7.1s per check on the E2E emulator).
-        val classTypes = boundedCache<IdentityKey<DexClass>, JavaClassType>(512)
-        val moduleTypes = boundedCache<Pair<IdentityKey<DexClass>, Boolean>, ModuleType>(512)
-
-        init {
-            // Index construction over a framework-sized dex (~6k classes) measured 2-4s
-            // per device stack sample; yield to the interactive checkpoint mid-build.
-            classes.forEachIndexed { index, _ -> if (index % 256 == 255) surfaceAssemblyCheckpoint() }
+    private class CollectionDexResolver(classes: Collection<DexClass>) : DexClassResolver {
+        private val byName: Map<String, DexClass> =
+            if (classes.isEmpty()) emptyMap() else classes.associateBy(DexClass::binaryName)
+        private val directChildren: Map<String, List<String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            if (classes.isEmpty()) {
+                emptyMap()
+            } else {
+                val grouped = HashMap<String, MutableList<String>>()
+                for (cls in classes) {
+                    val dollar = cls.binaryName.lastIndexOf('$')
+                    if (dollar > 0) {
+                        val parent = cls.binaryName.substring(0, dollar)
+                        grouped.getOrPut(parent) { mutableListOf() }.add(cls.binaryName)
+                    }
+                }
+                grouped
+            }
         }
+
+        override val referenceTypes = ConcurrentHashMap<String, JavaClassType>()
+        override val classTypes = ConcurrentBoundedCache<Any, JavaClassType>(512)
+        override val moduleTypes = ConcurrentBoundedCache<Any, ModuleType>(512)
+
+        override fun findClass(binaryName: String): DexClass? = byName[binaryName]
+
+        override fun directChildBinaryNames(parentSlashBinaryName: String): List<String> =
+            directChildren[parentSlashBinaryName].orEmpty()
+
+        override fun cacheKeyFor(cls: DexClass): Any = IdentityKey(cls)
     }
 
-    private val dexIndexes = boundedCache<IdentityKey<Collection<DexClass>>, DexIndex>(8)
+    private val dexResolvers = ConcurrentBoundedCache<IdentityKey<Collection<DexClass>>, CollectionDexResolver>(8)
 
-    private fun dexIndex(classes: Collection<DexClass>): DexIndex =
-        boundedCacheComputeOrPut(dexIndexes, IdentityKey(classes)) { DexIndex(classes) }
+    private fun collectionResolver(classes: Collection<DexClass>): CollectionDexResolver =
+        dexResolvers.getOrCompute(IdentityKey(classes)) { CollectionDexResolver(classes) }
+
     // dalvik/dex access flags (cf. java.lang.reflect.Modifier values they mirror).
     private const val ACC_PUBLIC = 0x0001
     private const val ACC_PROTECTED = 0x0004
@@ -127,67 +171,86 @@ object DexClassModelAdapter {
     private const val ACC_VARARGS = 0x0080
     private const val ACC_SYNTHETIC = 0x1000
     private const val ACC_CONSTRUCTOR = 0x10000
+    private const val MAX_HIERARCHY_DEPTH = 8
 
-    /**
-     * `L...;` descriptor names mapping to STRING (CharSequence family) / NUMBER
-     *  (boxed numerics; BigInteger/BigDecimal sit where the reflection table's
-     *  `Number.isAssignableFrom` check would place them). `java.lang.Boolean`
-     *  maps to BOOLEAN directly in [lDescriptorToType]. */
-    private val L_STRING_DESCRIPTOR_TYPES = setOf(
+    private val L_STRING_DOTTED_TYPES = setOf(
         "java.lang.Character", "java.lang.String", "java.lang.CharSequence",
         "java.lang.StringBuilder", "java.lang.StringBuffer"
     )
-    private val L_NUMBER_DESCRIPTOR_TYPES = setOf(
+    private val L_NUMBER_DOTTED_TYPES = setOf(
         "java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long",
         "java.lang.Float", "java.lang.Double", "java.lang.Number",
         "java.math.BigInteger", "java.math.BigDecimal"
     )
 
+    private val javaTypeNameCache = ConcurrentHashMap<String, JavaTypeName>()
+    private val binaryNameShells = ConcurrentHashMap<String, JavaClassType>()
+    private val binaryNameShellInstances = ConcurrentHashMap<String, JavaInstanceType>()
+
     /**
      * Adapt one dex class into the reflected-shape [JavaClassType].
-     *
-     * With an empty [dexClasses] every `L...;` member reference is a
-     * name-only shell. With a dex set, `L...;` references whose binary name
-     * is present in [dexClasses] hydrate member-carrying surfaces
-     * for direct references; deeper and cyclic references remain shells.
-     * Super/interface edges stay name-only references in both modes.
      */
     fun toJavaClassType(cls: DexClass, dexClasses: Collection<DexClass> = emptyList()): JavaClassType =
-        fullClassType(cls, dexIndex(dexClasses))
+        toJavaClassType(cls, collectionResolver(dexClasses))
 
-    private fun fullClassType(cls: DexClass, index: DexIndex): JavaClassType =
-        boundedCacheComputeOrPut(index.classTypes, IdentityKey(cls)) {
-            javaClassTypeFor(cls, index, resolving = emptySet(), referenceDepth = 0)
+    internal fun toJavaClassType(cls: DexClass, resolver: DexClassResolver): JavaClassType =
+        fullClassType(cls, resolver)
+
+    private fun fullClassType(cls: DexClass, resolver: DexClassResolver): JavaClassType =
+        resolver.classTypes.getOrCompute(resolver.cacheKeyFor(cls)) {
+            javaClassTypeFor(cls, resolver, resolving = emptySet(), referenceDepth = 0)
         }
 
     fun toModuleType(cls: DexClass, dexClasses: Collection<DexClass> = emptyList()): ModuleType =
-        toModuleType(cls, dexIndex(dexClasses), includeInnerModules = true)
+        toModuleType(cls, collectionResolver(dexClasses))
+
+    internal fun toModuleType(cls: DexClass, resolver: DexClassResolver): ModuleType {
+        val key = resolver.cacheKeyFor(cls)
+        resolver.moduleTypes[key]?.let { return it }
+        val classType = fullClassType(cls, resolver)
+        val fields = linkedMapOf<String, Type>("__class" to JavaInstanceType(classType))
+        val methods = linkedMapOf<String, Type>()
+        if (classType.constructors.isNotEmpty) fields["__call"] = classType
+        classType.staticMembers.forEach { (name, member) ->
+            when (member.memberKind) {
+                JavaMemberKind.FIELD -> fields[name] = member.valueType
+                JavaMemberKind.METHOD -> methods[name] = member.valueType
+            }
+        }
+        // Surface direct inner classes as lightweight shell modules so mounting an outer class
+        // (e.g. android.view.View with 25+ inner types) never eagerly decodes/builds every inner class.
+        // Accessing members of Outer.Inner hydrates the inner module on demand via hydrateJavaProviderType.
+        resolver.directChildBinaryNames(cls.binaryName).forEach { childBinaryName ->
+            fields[childBinaryName.substringAfterLast('$')] = shellModuleTypeForBinaryName(childBinaryName)
+        }
+        val module = ModuleType(moduleName = moduleSimpleNameFor(cls), fields = fields, methods = methods)
+        return resolver.moduleTypes.putIfAbsent(key, module) ?: module
+    }
 
     /**
      * Translate a single field/method descriptor into the parser type model.
-     * See the class KDoc for the primitive table. Arrays use nested
-     * single-rank [JavaArrayType] wrappers so index peeling yields intermediate
-     * arrays (mirroring the [JavaArrayType] nested-wrapper guidance).
      */
     fun descriptorToType(descriptor: String): Type {
-        return descriptorToType(descriptor, emptyMap(), emptySet(), referenceDepth = 0)
+        return descriptorToType(descriptor, resolver = null, resolving = emptySet(), referenceDepth = 0)
     }
 
     /** Name catalog entry; member queries resolve the complete provider on demand. */
-    internal fun shellModuleType(cls: DexClass): ModuleType = ModuleType(
-        moduleName = moduleSimpleNameFor(cls),
-        fields = mapOf("__class" to JavaInstanceType(typeReferenceForBinaryName(cls.binaryName)))
+    internal fun shellModuleType(cls: DexClass): ModuleType =
+        shellModuleTypeForBinaryName(cls.binaryName)
+
+    /** Name catalog entry built from a binary name alone (zero class_data decoding). */
+    internal fun shellModuleTypeForBinaryName(binaryName: String): ModuleType = ModuleType(
+        moduleName = moduleSimpleNameForBinaryName(binaryName),
+        fields = mapOf("__class" to typeReferenceInstanceForBinaryName(binaryName))
     )
 
     /**
-     * Build the [JavaTypeName] for a raw dex binary name, splitting `$`-joined
-     * nested segments into [JavaTypeName.simpleNames] exactly like the provider's
-     * `javaTypeNameFor` does for reflected classes. Dex binary names are slash-form
-     * (`com/foo/Bar`) while the type model uses reflection-style dotted names, so `/`
-     * is normalized to `.` before splitting and [JavaTypeName.binaryName] comes out
-     * dotted.
+     * Build the [JavaTypeName] for a raw dex binary name, cached by input spelling.
      */
-    fun javaTypeNameFor(binaryName: String): JavaTypeName {
+    fun javaTypeNameFor(binaryName: String): JavaTypeName =
+        javaTypeNameCache.computeIfAbsent(binaryName, ::computeJavaTypeName)
+
+    private fun computeJavaTypeName(binaryName: String): JavaTypeName {
         val dotted = binaryName.trim().replace('/', '.')
         val lastDot = dotted.lastIndexOf('.')
         val packageName = if (lastDot > 0) dotted.substring(0, lastDot) else ""
@@ -196,49 +259,31 @@ object DexClassModelAdapter {
         return JavaTypeName(packageName = packageName, simpleNames = simpleNames)
     }
 
-    /**
-     * Name-only [JavaClassType] shell for a binary name (mirror of the
-     * provider's `typeReferenceForJavaClass`): no members, no hierarchy.
-     * Cached by binaryName — shells are referenced for every L-descriptor
-     * parameter/return of every assembled class (dominant per-method allocation
-     * churn on the emulator otherwise).
-     */
-    private val binaryNameShells = java.util.concurrent.ConcurrentHashMap<String, JavaClassType>()
-
     private fun typeReferenceForBinaryName(binaryName: String): JavaClassType =
         binaryNameShells.computeIfAbsent(binaryName) { JavaClassType(javaName = javaTypeNameFor(it)) }
 
-    /**
-     * Canonical cycle-guard key for a binary name: normalized to dots so the
-     * resolving stack is spelling-independent (dex binary names are slash-form,
-     * descriptor bodies keep the same form, but every guard/lookup below
-     * normalizes first so a form mismatch can never break the guard).
-     */
-    private fun binaryNameKey(binaryName: String): String = binaryName.replace('/', '.')
+    private fun typeReferenceInstanceForBinaryName(binaryName: String): JavaInstanceType =
+        binaryNameShellInstances.computeIfAbsent(binaryName) { JavaInstanceType(typeReferenceForBinaryName(it)) }
 
-    // Interactive cancellation hook for surface assembly: one large framework
-    // class (hundreds of methods, each a descriptor-to-type translation) ran
-    // 2-8s per device stack sample with no cancellation point, letting a
-    // superseded live-diagnostics check outrun every client budget. The LSP
-    // service wires this to its per-thread analysis checkpoint.
+    private fun binaryNameKey(binaryName: String): String =
+        if ('/' in binaryName) binaryName.replace('/', '.') else binaryName
+
     @Volatile
     var analysisCheckpoint: () -> Unit = {}
-    private var surfaceAssemblyTicks = 0L
+    private val surfaceAssemblyTicks = AtomicLong(0L)
 
     private fun surfaceAssemblyCheckpoint() {
-        // NO runCatching: the checkpoint legitimately throws CancellationException
-        // to abort a superseded check; swallowing it here would eat the preemption
-        // and the check would keep assembling surfaces past every client budget.
-        if (++surfaceAssemblyTicks % 16 == 0L) {
+        if (surfaceAssemblyTicks.incrementAndGet() % 16L == 0L) {
             analysisCheckpoint()
         }
     }
 
     private fun javaClassTypeFor(
         cls: DexClass,
-        dexByName: Map<String, DexClass>,
+        resolver: DexClassResolver,
         resolving: Set<String>,
-        referenceDepth: Int
+        referenceDepth: Int,
+        hierarchyDepth: Int = 0
     ): JavaClassType {
         val clsKey = binaryNameKey(cls.binaryName)
         if (clsKey in resolving) {
@@ -246,19 +291,9 @@ object DexClassModelAdapter {
         }
         surfaceAssemblyCheckpoint()
         val javaName = javaTypeNameFor(cls.binaryName)
-        // Members of cls resolve L-descriptors with cls itself on the resolving
-        // stack so self-referential fields/methods degrade to shells. In-set
-        // references beyond cls keep hydrating (transitively); termination is
-        // guaranteed because hydration requires the target key to be absent
-        // from [resolving] and every javaClassTypeFor entry grows the set its
-        // members resolve against.
         val memberResolving = resolving + clsKey
-        // Bounded surface: the requested class gets full members; member TYPES
-        // resolve one level deeper only (dex hydration of every transitively
-        // referenced class cost minutes on-device). Depth > 1 in-set
-        // references become name-only shells.
         val memberDepth = referenceDepth + 1
-        val constructors = JavaOverloadSet(constructorTypesFor(cls, javaName, dexByName, memberResolving, memberDepth))
+        val constructors = JavaOverloadSet(constructorTypesFor(cls, javaName, resolver, memberResolving, memberDepth))
         val staticMembers = linkedMapOf<String, JavaStaticMemberType>()
         val instanceMembers = linkedMapOf<String, JavaInstanceMemberType>()
 
@@ -266,7 +301,7 @@ object DexClassModelAdapter {
             if (!isVisibleMember(field.accessFlags, isMethod = false)) {
                 return@forEach
             }
-            val valueType = descriptorToType(field.typeDescriptor, dexByName, memberResolving, memberDepth)
+            val valueType = descriptorToType(field.typeDescriptor, resolver, memberResolving, memberDepth)
             if (field.accessFlags and ACC_STATIC != 0) {
                 staticMembers[field.name] = JavaStaticMemberType(javaName, field.name, valueType)
             } else {
@@ -278,9 +313,8 @@ object DexClassModelAdapter {
             surfaceAssemblyCheckpoint()
             val signatures = overloads.map { overload ->
                 FunctionType(
-                    parameters = parameterTypesFor(overload, dexByName, memberResolving, memberDepth),
-                    // void return maps to nil, mirroring javaClassToType(Void.TYPE).
-                    returnType = descriptorToType(overload.returnDescriptor, dexByName, memberResolving, memberDepth)
+                    parameters = parameterTypesFor(overload, resolver, memberResolving, memberDepth),
+                    returnType = descriptorToType(overload.returnDescriptor, resolver, memberResolving, memberDepth)
                 )
             }
             val signatureMetadata = overloads.map(::signatureMetadataFor)
@@ -290,12 +324,23 @@ object DexClassModelAdapter {
                 JavaOverloadType(javaName, name, signatures, signatureMetadata)
             }
             if (overloads.first().accessFlags and ACC_STATIC != 0) {
-                staticMembers[name] = JavaStaticMemberType(javaName, name, member, JavaMemberKind.METHOD,
-                    signatureMetadata = signatureMetadata)
+                staticMembers[name] = JavaStaticMemberType(
+                    javaName, name, member, JavaMemberKind.METHOD,
+                    signatureMetadata = signatureMetadata
+                )
             } else {
-                instanceMembers[name] = JavaInstanceMemberType(javaName, name, member, JavaMemberKind.METHOD,
-                    signatureMetadata = signatureMetadata)
+                instanceMembers[name] = JavaInstanceMemberType(
+                    javaName, name, member, JavaMemberKind.METHOD,
+                    signatureMetadata = signatureMetadata
+                )
             }
+        }
+
+        val resolvedSuperClass = cls.superbinaryName?.let { superBinary ->
+            resolveAncestorClassType(superBinary, resolver, memberResolving, referenceDepth, hierarchyDepth)
+        }
+        val resolvedInterfaces = cls.interfaceBinaryNames.map { ifaceBinary ->
+            resolveAncestorClassType(ifaceBinary, resolver, memberResolving, referenceDepth, hierarchyDepth)
         }
 
         return JavaClassType(
@@ -303,40 +348,61 @@ object DexClassModelAdapter {
             constructors = constructors,
             staticMembers = staticMembers.toSortedMap(),
             instanceMembers = instanceMembers.toSortedMap(),
-            innerClasses = innerClassTypeReferencesFor(cls, dexByName),
-            // Super/interface edges stay shallow name-only references in every
-            // mode (android.jar shallow policy) — never recursive member expand.
-            superClass = cls.superbinaryName?.let(::typeReferenceForBinaryName),
-            interfaces = cls.interfaceBinaryNames.map(::typeReferenceForBinaryName),
+            innerClasses = innerClassTypeReferencesFor(cls, resolver),
+            superClass = resolvedSuperClass,
+            interfaces = resolvedInterfaces,
             typeParameters = emptyList()
         )
     }
 
-    /**
-     * Direct `$` children of [cls] present in the dex set, keyed by simple
-     * name with name-only shell values — the same shape the provider puts on
-     * [JavaClassType.innerClasses] (`typeReferenceForJavaClass`). Depth-1
-     * policy: grandchildren (`Outer$Inner$Deep`) never appear.
-     */
-    private fun innerClassTypeReferencesFor(cls: DexClass, dexByName: Map<String, DexClass>): Map<String, JavaClassType> {
-        return (dexByName as DexIndex).directChildren[cls.binaryName].orEmpty()
-            .associate { child -> child.binaryName.substringAfterLast('$') to typeReferenceForBinaryName(child.binaryName) }
+    private fun resolveAncestorClassType(
+        binaryName: String,
+        resolver: DexClassResolver,
+        resolving: Set<String>,
+        referenceDepth: Int,
+        hierarchyDepth: Int
+    ): JavaClassType {
+        if (hierarchyDepth >= MAX_HIERARCHY_DEPTH) {
+            return typeReferenceForBinaryName(binaryName)
+        }
+        val key = binaryNameKey(binaryName)
+        if (key in resolving) {
+            return typeReferenceForBinaryName(binaryName)
+        }
+        val dexClass = (resolver.findClass(binaryName)
+            ?: if ('.' in binaryName) resolver.findClass(binaryName.replace('.', '/')) else null)
+            ?: return typeReferenceForBinaryName(binaryName)
+        resolver.classTypes[resolver.cacheKeyFor(dexClass)]?.let { return it }
+        resolver.referenceTypes[key]?.let { return it }
+        val built = javaClassTypeFor(
+            cls = dexClass,
+            resolver = resolver,
+            resolving = resolving,
+            referenceDepth = maxOf(referenceDepth, 1),
+            hierarchyDepth = hierarchyDepth + 1
+        )
+        return resolver.referenceTypes.putIfAbsent(key, built) ?: built
+    }
+
+    private fun innerClassTypeReferencesFor(cls: DexClass, resolver: DexClassResolver): Map<String, JavaClassType> {
+        val children = resolver.directChildBinaryNames(cls.binaryName)
+        if (children.isEmpty()) return emptyMap()
+        return children
+            .associate { childBinaryName ->
+                childBinaryName.substringAfterLast('$') to typeReferenceForBinaryName(childBinaryName)
+            }
             .toSortedMap()
     }
 
     private fun constructorTypesFor(
         cls: DexClass,
         owner: JavaTypeName,
-        dexByName: Map<String, DexClass>,
+        resolver: DexClassResolver,
         resolving: Set<String>,
         referenceDepth: Int
     ): List<JavaConstructorType> {
-        val ownerReference = typeReferenceForBinaryName(cls.binaryName)
+        val ownerInstance = typeReferenceInstanceForBinaryName(cls.binaryName)
         return cls.methods.mapNotNull { method ->
-            // <clinit> carries ACC_CONSTRUCTOR in real dex files and can pass the visibility
-            // gate, but reflection never exposes it and scripts can never call it — it is
-            // neither a constructor overload nor a callable member (groupedVisibleMethods
-            // drops it from the method surfaces too).
             if (method.isClinit() || !method.isConstructorLike() ||
                 !isVisibleMember(method.accessFlags, isMethod = true)
             ) {
@@ -345,9 +411,8 @@ object DexClassModelAdapter {
             JavaConstructorType(
                 owner = owner,
                 signature = FunctionType(
-                    parameters = parameterTypesFor(method, dexByName, resolving, referenceDepth),
-                    // Mirror constructorSignature: instance shell of the declaring class.
-                    returnType = JavaInstanceType(ownerReference)
+                    parameters = parameterTypesFor(method, resolver, resolving, referenceDepth),
+                    returnType = ownerInstance
                 ),
                 signatureMetadata = signatureMetadataFor(method),
                 visibility = visibilityFor(method.accessFlags)
@@ -355,73 +420,41 @@ object DexClassModelAdapter {
         }
     }
 
-    private fun toModuleType(cls: DexClass, index: DexIndex, includeInnerModules: Boolean): ModuleType {
-        val key = IdentityKey(cls) to includeInnerModules
-        index.moduleTypes[key]?.let { return it }
-        val classType = fullClassType(cls, index)
-        val fields = linkedMapOf<String, Type>("__class" to JavaInstanceType(classType))
-        val methods = linkedMapOf<String, Type>()
-        if (classType.constructors.isNotEmpty) fields["__call"] = classType
-        classType.staticMembers.forEach { (name, member) ->
-            when (member.memberKind) {
-                JavaMemberKind.FIELD -> fields[name] = member.valueType
-                JavaMemberKind.METHOD -> methods[name] = member.valueType
-            }
-        }
-        if (includeInnerModules) {
-            index.directChildren[cls.binaryName].orEmpty().forEach { child ->
-                fields[child.binaryName.substringAfterLast('$')] =
-                    toModuleType(child, index, includeInnerModules = false)
-            }
-        }
-        val module = ModuleType(moduleName = moduleSimpleNameFor(cls), fields = fields, methods = methods)
-        // Build child wrappers before publishing. The revision's bounded cache retains
-        // one winner under concurrent queries without a recursive map computation.
-        return index.moduleTypes.putIfAbsent(key, module) ?: module
-    }
+    private fun moduleSimpleNameFor(cls: DexClass): String =
+        moduleSimpleNameForBinaryName(cls.binaryName, cls.simpleName)
 
-    /**
-     * Module name mirror of the provider's `classModuleSimpleName`: the bare
-     * simple name, qualified as `Outer.name` only when it would otherwise
-     * shadow a Lua std module (android.R$string -> "R.string").
-     *
-     * The bare simple name is derived from the binary name's class part rather
-     * than [DexClass.simpleName]: the dex model defines simpleName as the last
-     * `/` segment (so nested classes carry `Outer$Inner`), while the module
-     * table keys nested members by the bare `Inner` form, matching reflection.
-     */
-    private fun moduleSimpleNameFor(cls: DexClass): String {
-        val classPart = cls.binaryName.replace('/', '.').substringAfterLast('.')
-        val simple = classPart.substringAfterLast('$').ifBlank { cls.simpleName }
+    internal fun moduleSimpleNameForBinaryName(binaryName: String, fallback: String = binaryName): String {
+        val lastSlash = binaryName.lastIndexOf('/')
+        val lastDot = binaryName.lastIndexOf('.')
+        val sep = maxOf(lastSlash, lastDot)
+        val classPart = if (sep >= 0) binaryName.substring(sep + 1) else binaryName
+        val lastDollar = classPart.lastIndexOf('$')
+        val simple = if (lastDollar >= 0) {
+            classPart.substring(lastDollar + 1).ifBlank { fallback }
+        } else {
+            classPart.ifBlank { fallback }
+        }
         if (simple !in DexLibraryMounter.LUA_STD_MODULE_NAMES) {
             return simple
         }
-        val enclosing = classPart.substringBeforeLast('$').substringAfterLast('$')
-        return if (enclosing.isNotBlank() && '$' in classPart) "$enclosing.$simple" else simple
+        if (lastDollar > 0) {
+            val beforeDollar = classPart.substring(0, lastDollar)
+            val enclosing = beforeDollar.substringAfterLast('$')
+            if (enclosing.isNotBlank()) return "$enclosing.$simple"
+        }
+        return simple
     }
 
     private fun DexMethod.isClinit(): Boolean = name == "<clinit>"
 
-    /** ACC_CONSTRUCTOR-flagged or `<init>`-named: belongs to the constructor overload set. */
     private fun DexMethod.isConstructorLike(): Boolean =
         accessFlags and ACC_CONSTRUCTOR != 0 || name == "<init>"
 
-    /**
-     * Visibility + artifact filter shared by fields and methods: public or
-     * protected only; synthetic (and, for methods, bridge) members are dropped
-     * so call surfaces reflect real API shapes rather than compiler artifacts.
-     */
     private fun isVisibleMember(accessFlags: Int, isMethod: Boolean): Boolean =
         accessFlags and (ACC_PUBLIC or ACC_PROTECTED) != 0 &&
             accessFlags and ACC_SYNTHETIC == 0 &&
             (!isMethod || accessFlags and ACC_BRIDGE == 0)
 
-    /**
-     * Callable methods grouped by name in encounter order: constructor-flagged
-     * methods and `<init>` go to the constructor overload set (handled in
-     * [constructorTypesFor]); `<clinit>` is a class initializer, not a
-     * script-callable member, and is dropped entirely.
-     */
     private fun groupedVisibleMethods(cls: DexClass): Map<String, List<DexMethod>> {
         val grouped = linkedMapOf<String, MutableList<DexMethod>>()
         cls.methods.forEach { method ->
@@ -437,48 +470,40 @@ object DexClassModelAdapter {
 
     private fun parameterTypesFor(
         method: DexMethod,
-        dexByName: Map<String, DexClass>,
+        resolver: DexClassResolver,
         resolving: Set<String>,
         referenceDepth: Int
     ): List<FunctionParameter> {
+        val params = method.parameterDescriptors
+        if (params.isEmpty()) return emptyList()
         val isVarargs = method.accessFlags and ACC_VARARGS != 0
-        return method.parameterDescriptors.mapIndexed { index, descriptor ->
+        val lastIdx = params.lastIndex
+        // Method parameter types never need eager member expansion: assignability checks
+        // the argument's hierarchy, and contextual callback inference hydrates on demand.
+        val paramDepth = maxOf(referenceDepth, 2)
+        return params.mapIndexed { index, descriptor ->
             FunctionParameter(
                 name = "arg${index + 1}",
-                type = descriptorToType(descriptor, dexByName, resolving, referenceDepth),
-                vararg = isVarargs && index == method.parameterDescriptors.lastIndex
+                type = descriptorToType(descriptor, resolver, resolving, paramDepth),
+                vararg = isVarargs && index == lastIdx
             )
         }
     }
 
     private fun signatureMetadataFor(method: DexMethod): JavaSignatureMetadata {
-        return JavaSignatureMetadata(isVarArgs = method.accessFlags and ACC_VARARGS != 0)
+        return if (method.accessFlags and ACC_VARARGS != 0) VARARGS_METADATA else NON_VARARGS_METADATA
     }
+
+    private val NON_VARARGS_METADATA = JavaSignatureMetadata(isVarArgs = false)
+    private val VARARGS_METADATA = JavaSignatureMetadata(isVarArgs = true)
 
     private fun visibilityFor(accessFlags: Int): JavaVisibility {
         return if (accessFlags and ACC_PUBLIC != 0) JavaVisibility.PUBLIC else JavaVisibility.PROTECTED
     }
 
-    /**
-     * Descriptor translation core. Primitive descriptors mirror the provider's
-     * `javaClassToType` (see the class KDoc); String and the CharSequence family stay
-     * STRING on the `L` branch so dex strings behave exactly like reflected android.jar
-     * strings. Every other `L<binary>;` becomes [JavaInstanceType] over a name-only shell —
-     * or, when the binary name is in the same dex set, over a member-carrying
-     * [JavaClassType] hydrated transitively across the in-set reference graph.
-     * `[X` nests single-rank [JavaArrayType] wrappers; malformed descriptors degrade to
-     * [UnknownType].
-     *
-     * [resolving] holds binary names whose members are currently being built
-     * (normalized via [binaryNameKey]): a descriptor whose key is already on
-     * the stack degrades to a shell, so self-referential and
-     * mutually-referential dex classes terminate. Hydration is bounded:
-     * the requested class and its direct references carry members; deeper references are
-     * member-less shells (transitive hydration cost minutes on-device).
-     */
     private fun descriptorToType(
         descriptor: String,
-        dexByName: Map<String, DexClass>,
+        resolver: DexClassResolver?,
         resolving: Set<String>,
         referenceDepth: Int
     ): Type {
@@ -490,62 +515,73 @@ object DexClassModelAdapter {
             'Z' -> PrimitiveType.BOOLEAN
             'C' -> PrimitiveType.STRING
             'V' -> PrimitiveType.VOID
-            'L' ->
-                if (!descriptor.endsWith(";")) UnknownType
-                else descriptor.drop(1).removeSuffix(";").takeIf(String::isNotBlank)
-                    ?.let { lDescriptorToType(it, dexByName, resolving, referenceDepth) }
-                    ?: UnknownType
-            '[' -> JavaArrayType(descriptorToType(descriptor.substring(1), dexByName, resolving, referenceDepth))
+            'L' -> lRawDescriptorToType(descriptor, resolver, resolving, referenceDepth)
+            '[' -> JavaArrayType(descriptorToType(descriptor.substring(1), resolver, resolving, referenceDepth))
             else -> UnknownType
         }
     }
 
     /**
-     * Object-type branch of the primitive table: Boolean/String/CharSequence-family/
-     * Character map to primitives, boxed numerics map to [PrimitiveType.NUMBER] (the
-     * reflection table reaches the same result via `Number::class.java.isAssignableFrom`),
-     * everything else resolves as a [JavaInstanceType] shell — member-carrying only when
-     * the referenced class is in the same dex set.
-     *
-     * [binaryName] is the raw descriptor body (slash-form for dex); dex-set lookups accept
-     * both slash and dotted spellings (see [binaryNameKey]) while type-model names
-     * normalize to dots via [javaTypeNameFor].
+     * Fast-path L-descriptor translation: common String/Boolean/Number descriptors match
+     * directly on the raw `L...;` string without substring/replace allocations.
      */
-    private fun lDescriptorToType(
-        binaryName: String,
-        dexByName: Map<String, DexClass>,
+    private fun lRawDescriptorToType(
+        descriptor: String,
+        resolver: DexClassResolver?,
         resolving: Set<String>,
         referenceDepth: Int
     ): Type {
-        val key = binaryNameKey(binaryName)
-        when (key) {
-            "java.lang.Boolean" -> return PrimitiveType.BOOLEAN
-            in L_STRING_DESCRIPTOR_TYPES -> return PrimitiveType.STRING
-            in L_NUMBER_DESCRIPTOR_TYPES -> return PrimitiveType.NUMBER
+        when (descriptor) {
+            "Ljava/lang/String;",
+            "Ljava/lang/CharSequence;",
+            "Ljava/lang/Character;",
+            "Ljava/lang/StringBuilder;",
+            "Ljava/lang/StringBuffer;" -> return PrimitiveType.STRING
+            "Ljava/lang/Boolean;" -> return PrimitiveType.BOOLEAN
+            "Ljava/lang/Integer;",
+            "Ljava/lang/Long;",
+            "Ljava/lang/Float;",
+            "Ljava/lang/Double;",
+            "Ljava/lang/Byte;",
+            "Ljava/lang/Short;",
+            "Ljava/lang/Number;",
+            "Ljava/math/BigInteger;",
+            "Ljava/math/BigDecimal;" -> return PrimitiveType.NUMBER
         }
-        val shell = typeReferenceForBinaryName(binaryName)
-        val dexClass = dexByName[binaryName]
-            ?: dexByName[key]
-            ?: dexByName[binaryName.replace('.', '/')]
-        // Shells when: the class is absent from the dex set, its members are already on
-        // the resolving stack (self/mutual reference), or hydration depth is exhausted
-        // (transitive hydration walked the entire 929-class reference graph on-device —
-        // minutes per cold build; the memo makes repeated requests cheap anyway).
-        if (dexClass == null || key in resolving || referenceDepth > 1) {
-            return JavaInstanceType(shell)
+        if (descriptor.length < 3 || descriptor[descriptor.length - 1] != ';') {
+            return UnknownType
         }
-        val referenceType = if (dexByName is DexIndex) {
-            dexByName.referenceTypes.computeIfAbsent(key) {
-                javaClassTypeFor(cls = dexClass, dexByName = dexByName,
-                    resolving = emptySet(), referenceDepth = 1)
+        val binaryName = descriptor.substring(1, descriptor.length - 1)
+        if (binaryName.isBlank()) {
+            return UnknownType
+        }
+        if ('.' in binaryName) {
+            when (binaryName) {
+                "java.lang.Boolean" -> return PrimitiveType.BOOLEAN
+                in L_STRING_DOTTED_TYPES -> return PrimitiveType.STRING
+                in L_NUMBER_DOTTED_TYPES -> return PrimitiveType.NUMBER
             }
-        } else {
-            javaClassTypeFor(
+        }
+        if (resolver == null || !resolver.eagerMemberReferences || referenceDepth > 1) {
+            return typeReferenceInstanceForBinaryName(binaryName)
+        }
+        val dexClass = resolver.findClass(binaryName)
+            ?: if ('.' in binaryName) resolver.findClass(binaryName.replace('.', '/')) else null
+        if (dexClass == null) {
+            return typeReferenceInstanceForBinaryName(binaryName)
+        }
+        val key = binaryNameKey(binaryName)
+        if (key in resolving) {
+            return typeReferenceInstanceForBinaryName(binaryName)
+        }
+        val referenceType = resolver.referenceTypes[key] ?: run {
+            val built = javaClassTypeFor(
                 cls = dexClass,
-                dexByName = dexByName,
+                resolver = resolver,
                 resolving = resolving,
                 referenceDepth = 1
             )
+            resolver.referenceTypes.putIfAbsent(key, built) ?: built
         }
         return JavaInstanceType(referenceType)
     }

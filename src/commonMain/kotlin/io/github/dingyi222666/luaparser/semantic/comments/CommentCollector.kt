@@ -195,7 +195,13 @@ class CommentCollector(
 
     private fun CommentStatement.visibleEndLine(): Int {
         val visibleText = comment.trimEnd('\r', '\n')
-        val lineCount = if (visibleText.isEmpty()) 1 else visibleText.lineSequence().count()
+        if (visibleText.isEmpty()) return range.start.line
+        var lineCount = 1
+        for (i in 0 until visibleText.length) {
+            if (visibleText[i] == '\n') {
+                lineCount++
+            }
+        }
         return range.start.line + lineCount - 1
     }
 

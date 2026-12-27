@@ -9,11 +9,13 @@ import io.github.dingyi222666.luaparser.semantic.binder.DeclarationOrigin
 import io.github.dingyi222666.luaparser.semantic.binder.DeclarationOwner
 import io.github.dingyi222666.luaparser.semantic.comments.ClassTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.FieldTagSyntax
+import io.github.dingyi222666.luaparser.semantic.comments.GenericTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.MethodTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.JavaClassTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.OverloadTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.ParamTagSyntax
 import io.github.dingyi222666.luaparser.semantic.comments.ReturnTagSyntax
+import io.github.dingyi222666.luaparser.semantic.comments.VarargTagSyntax
 import io.github.dingyi222666.luaparser.semantic.types.model.AliasType
 import io.github.dingyi222666.luaparser.semantic.types.model.AppliedType
 import io.github.dingyi222666.luaparser.semantic.types.model.ArrayType
@@ -25,6 +27,7 @@ import io.github.dingyi222666.luaparser.semantic.types.model.FunctionType
 import io.github.dingyi222666.luaparser.semantic.types.model.IntersectionType
 import io.github.dingyi222666.luaparser.semantic.types.model.JavaArrayType
 import io.github.dingyi222666.luaparser.semantic.types.model.LiteralType
+import io.github.dingyi222666.luaparser.semantic.types.model.ModuleType
 import io.github.dingyi222666.luaparser.semantic.types.model.MultiReturnType
 import io.github.dingyi222666.luaparser.semantic.types.model.NeverType
 import io.github.dingyi222666.luaparser.semantic.types.model.OverloadedFunctionType
@@ -42,13 +45,16 @@ import io.github.dingyi222666.luaparser.semantic.types.syntax.FunctionTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.GenericTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.IdentifierObjectFieldNameSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.IndexTableTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.IndexedAccessTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.IntersectionTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.KeyOfTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.LiteralTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.MultiReturnTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.NamedTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.NullableTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.ObjectTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.QuotedObjectFieldNameSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.SubtractionTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.TupleTypeSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.TypeParameterSyntax
 import io.github.dingyi222666.luaparser.semantic.types.syntax.TypeSyntax
@@ -219,11 +225,9 @@ class TypeResolver(
             ?.tags
             .orEmpty()
             .filterIsInstance<ReturnTagSyntax>()
-            .lastOrNull()
-            ?.typeTexts
-            ?.map(::parseTypeSyntax)
-            ?.map { syntaxNode -> resolveSyntax(syntaxNode, context) }
-            .orEmpty()
+            .flatMap { it.typeTexts }
+            .map(::parseTypeSyntax)
+            .map { syntaxNode -> resolveSyntax(syntaxNode, context) }
 
     private fun singleOrMultiReturnType(returnTypes: List<Type>): Type = when (returnTypes.size) {
         0 -> UnknownType
@@ -372,12 +376,17 @@ class TypeResolver(
     private fun resolveParameterDeclaration(declaration: BinderDeclaration): BinderDeclaration {
         val context = TypeResolutionContext.forDeclaration(declaration.id, binder)
         val paramTag = declaration.findOwningFunctionParamTag()
+        val varargTag = if (paramTag == null && declaration.name == "...") {
+            declaration.findOwningFunctionVarargTag()
+        } else null
         val syntax = declaration.declaredTypeSyntax
             ?: paramTag?.typeText?.let(::parseTypeSyntax)
+            ?: varargTag?.typeText?.let(::parseTypeSyntax)
         val resolved = syntax?.let { resolveSyntax(it, context) }
+        val isVararg = paramTag?.vararg == true || varargTag != null
         val type = when {
             resolved == null -> null
-            paramTag?.vararg == true -> VarargType(resolved)
+            isVararg -> if (resolved is VarargType) resolved else VarargType(resolved)
             paramTag?.optional == true -> makeOptionalType(resolved)
             else -> resolved
         }
@@ -491,7 +500,7 @@ class TypeResolver(
         }
         val tags = declaration.documentation?.docComment?.tags.orEmpty()
         return tags.any { tag ->
-            tag is ReturnTagSyntax || tag is ParamTagSyntax || tag is OverloadTagSyntax
+            tag is ReturnTagSyntax || tag is ParamTagSyntax || tag is OverloadTagSyntax || tag is VarargTagSyntax
         }
     }
 
@@ -524,6 +533,91 @@ class TypeResolver(
                 valueType = resolveSyntax(typeSyntax.valueType, context)
             )
         )
+        is KeyOfTypeSyntax -> resolveKeyOfType(typeSyntax, context)
+        is IndexedAccessTypeSyntax -> resolveIndexedAccessType(typeSyntax, context)
+        is SubtractionTypeSyntax -> resolveSubtractionType(typeSyntax, context)
+    }
+
+    private fun resolveKeyOfType(typeSyntax: KeyOfTypeSyntax, context: TypeResolutionContext): Type {
+        val target = resolveSyntax(typeSyntax.targetType, context).unwrapAliases()
+        val keyTypes = mutableListOf<Type>()
+        when (target) {
+            is TableType -> {
+                target.fields.keys.forEach { keyTypes += LiteralType(it, PrimitiveType.STRING) }
+                target.methods.keys.forEach { keyTypes += LiteralType(it, PrimitiveType.STRING) }
+                target.indexSignature?.keyType?.let { keyTypes += it }
+            }
+            is ClassType -> {
+                target.getAllFields().keys.forEach { keyTypes += LiteralType(it, PrimitiveType.STRING) }
+                target.getAllMethods().keys.forEach { keyTypes += LiteralType(it, PrimitiveType.STRING) }
+            }
+            is ModuleType -> {
+                target.fields.keys.forEach { keyTypes += LiteralType(it, PrimitiveType.STRING) }
+                target.methods.keys.forEach { keyTypes += LiteralType(it, PrimitiveType.STRING) }
+                target.indexSignature?.keyType?.let { keyTypes += it }
+            }
+            else -> return PrimitiveType.STRING
+        }
+        return if (keyTypes.isEmpty()) PrimitiveType.STRING else makeUnionType(keyTypes)
+    }
+
+    private fun resolveIndexedAccessType(typeSyntax: IndexedAccessTypeSyntax, context: TypeResolutionContext): Type {
+        val base = resolveSyntax(typeSyntax.baseType, context).unwrapAliases()
+        val index = resolveSyntax(typeSyntax.indexType, context).unwrapAliases()
+        return when (base) {
+            is TupleType -> {
+                val litIndex = (index as? LiteralType)?.value as? Number
+                if (litIndex != null) {
+                    val zeroBased = litIndex.toInt() - 1
+                    base.elementTypes.getOrNull(zeroBased) ?: PrimitiveType.NIL
+                } else if (base.elementTypes.isEmpty()) {
+                    UnknownType
+                } else {
+                    makeUnionType(base.elementTypes)
+                }
+            }
+            is ArrayType -> base.elementType
+            is TableType -> {
+                val keyName = (index as? LiteralType)?.value as? String
+                if (keyName != null) {
+                    base.fields[keyName] ?: base.methods[keyName] ?: base.indexSignature?.valueType ?: UnknownType
+                } else {
+                    base.indexSignature?.valueType ?: UnknownType
+                }
+            }
+            is ClassType -> {
+                val keyName = (index as? LiteralType)?.value as? String
+                if (keyName != null) {
+                    base.getAllFields()[keyName] ?: base.getAllMethods()[keyName] ?: UnknownType
+                } else {
+                    UnknownType
+                }
+            }
+            is ModuleType -> {
+                val keyName = (index as? LiteralType)?.value as? String
+                if (keyName != null) {
+                    base.fields[keyName] ?: base.methods[keyName] ?: base.indexSignature?.valueType ?: UnknownType
+                } else {
+                    base.indexSignature?.valueType ?: UnknownType
+                }
+            }
+            else -> UnknownType
+        }
+    }
+
+    private fun resolveSubtractionType(typeSyntax: SubtractionTypeSyntax, context: TypeResolutionContext): Type {
+        val left = TypeNormalizer.normalize(resolveSyntax(typeSyntax.leftType, context))
+        val right = TypeNormalizer.normalize(resolveSyntax(typeSyntax.rightType, context))
+        return when {
+            left == right -> NeverType
+            left is UnionType -> {
+                val remaining = left.types.filterNot { member ->
+                    member == right || (right is UnionType && member in right.types)
+                }
+                makeUnionType(remaining)
+            }
+            else -> left
+        }
     }
 
     private fun resolveNamedType(name: String, context: TypeResolutionContext): Type {
@@ -659,7 +753,15 @@ class TypeResolver(
             } else {
                 try {
                     val constraint = declaration.declaredTypeSyntax?.let { resolveSyntax(it, context) }
-                    TypeParameterType(declaration.name, constraint)
+                    val defaultType = declaration.documentation?.docComment?.tags
+                        .orEmpty()
+                        .filterIsInstance<GenericTagSyntax>()
+                        .flatMap { it.parameters }
+                        .lastOrNull { it.name == declaration.name && it.defaultTypeText != null }
+                        ?.defaultTypeText
+                        ?.let(::parseTypeSyntax)
+                        ?.let { resolveSyntax(it, context) }
+                    TypeParameterType(declaration.name, constraint, defaultType)
                 } finally {
                     typeParameterStack.remove(declaration.id)
                 }
@@ -730,32 +832,39 @@ class TypeResolver(
                 }
             }
 
-            // Multi-parent @class (e.g. `LuaActivity: AndroidLuaContext|android.app.Activity`):
-            // merge every resolvable branch's members into one surface.
-            is UnionType -> {
-                val branches = type.types.mapNotNull { branch ->
-                    materializeParentClassSurface(branch, context, aliasStack)
-                }
-                when (branches.size) {
-                    0 -> null
-                    1 -> branches.single()
-                    else -> {
-                        val primary = branches.first()
-                        val mergedFields = linkedMapOf<String, Type>()
-                        val mergedMethods = linkedMapOf<String, Type>()
-                        branches.forEach { branch ->
-                            mergedFields.putAll(branch.getAllFields())
-                            mergedMethods.putAll(branch.getAllMethods())
-                        }
-                        primary.copy(
-                            fields = mergedFields,
-                            methods = mergedMethods
-                        )
-                    }
-                }
-            }
+            // Multi-parent @class (e.g. `LuaActivity: AndroidLuaContext|android.app.Activity`
+            // or comma-separated `Child: Base1, Base2`): merge every resolvable branch's members.
+            is UnionType -> mergeParentBranches(type.types, context, aliasStack)
+            is MultiReturnType -> mergeParentBranches(type.types, context, aliasStack)
 
             else -> type.unwrapAliases() as? ClassType
+        }
+    }
+
+    private fun mergeParentBranches(
+        parentTypes: Iterable<Type>,
+        context: TypeResolutionContext,
+        aliasStack: MutableList<AliasType>
+    ): ClassType? {
+        val branches = parentTypes.mapNotNull { branch ->
+            materializeParentClassSurface(branch, context, aliasStack)
+        }
+        return when (branches.size) {
+            0 -> null
+            1 -> branches.single()
+            else -> {
+                val primary = branches.first()
+                val mergedFields = linkedMapOf<String, Type>()
+                val mergedMethods = linkedMapOf<String, Type>()
+                branches.forEach { branch ->
+                    mergedFields.putAll(branch.getAllFields())
+                    mergedMethods.putAll(branch.getAllMethods())
+                }
+                primary.copy(
+                    fields = mergedFields,
+                    methods = mergedMethods
+                )
+            }
         }
     }
 
@@ -785,14 +894,14 @@ class TypeResolver(
 
     private fun primitiveTypeFor(name: String): Type? = when (name) {
         "string" -> PrimitiveType.STRING
-        "number", "integer" -> PrimitiveType.NUMBER
+        "number", "integer", "float" -> PrimitiveType.NUMBER
         "boolean", "bool" -> PrimitiveType.BOOLEAN
         "void" -> PrimitiveType.VOID
         "nil" -> PrimitiveType.NIL
         "function" -> PrimitiveType.FUNCTION
         "table" -> PrimitiveType.TABLE
         "thread" -> PrimitiveType.THREAD
-        "userdata" -> PrimitiveType.USERDATA
+        "userdata", "lightuserdata" -> PrimitiveType.USERDATA
         "any" -> PrimitiveType.ANY
         "unknown" -> UnknownType
         "never" -> NeverType
@@ -806,6 +915,15 @@ class TypeResolver(
             .orEmpty()
             .filterIsInstance<ParamTagSyntax>()
             .lastOrNull { tag -> tag.name == name || (tag.vararg && name == "...") }
+    }
+
+    private fun BinderDeclaration.findOwningFunctionVarargTag(): VarargTagSyntax? {
+        val ownerId = (owner as? DeclarationOwner.Declaration)?.declarationId ?: return null
+        val functionDeclaration = binder.declarationIndex.getDeclaration(ownerId) ?: return null
+        return functionDeclaration.documentation?.docComment?.tags
+            .orEmpty()
+            .filterIsInstance<VarargTagSyntax>()
+            .lastOrNull()
     }
 
     /** Shared flatten of composite type syntax (union of unions / intersection of intersections). */

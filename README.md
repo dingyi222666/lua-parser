@@ -1,23 +1,32 @@
 # lua-parser
 
-## _work in progress_
+A Lua 5.3/5.4 and Android-Lua/LuaJava lexer, parser, AST, semantic-analysis toolkit, and JVM Language Server (LSP) written in pure Kotlin.
 
-A Lua 5.3 lexer, parser, AST, and semantic-analysis toolkit written in pure Kotlin.
-
-The project scope covers Lua 5.3 plus Android-Lua/LuaJava analysis, JVM reflection interop, and a JVM language-server path. Semantic analysis uses the `SemanticPipeline` API.
+The library supports Kotlin Multiplatform (JVM, JS, and Kotlin/Native), JVM reflection and Android DEX interop, an embeddable Android AAR (`:android`), a sora-editor Android sample app (`:android:sample`), a Monaco web demo (`tools/monaco-lsp-demo`), and a VS Code extension (`editors/vscode`).
 
 ## Features
 
 - [x] Kotlin Multiplatform support (JVM / JS / Native)
-- [x] Parse source to AST
-- [x] Transform AST to source code
-- [ ] Semantic analysis: provide type information (work in progress)
+- [x] Parse Lua 5.3, Lua 5.4, and AndroLua 5.3 source to AST with error recovery
+- [x] Transform AST back to formatted Lua source (`AST2Lua`)
+- [x] Semantic analysis (`SemanticPipeline` & `LuaWorkspaceEngine`) with EmmyLua annotations, `---@diagnostic` suppression, module resolution, and type inference
+- [x] Precompiled builtin overlay catalog (`BuiltinOverlayCatalogCodec`) for fast cold starts across JVM, JS, Native, and Android
+- [x] JVM reflection & lazy pure-Kotlin DEX/APK class metadata mounting (`JvmWorkspaceEngine`, `DexLibraryMounter`, `DexFile`)
+- [x] Full JVM Language Server (LSP4J over stdio or sockets) with QuickFix `codeAction` (ALua+ auto-import, unused-local prefix, diagnostic suppression), `linkedEditingRange`, semantic tokens, inlay hints, and Android embedding AAR
 
 ## Setup
 
-Use JDK 17 for local JVM work.
+Use **JDK 17** for building the repository with Gradle (JVM bytecode targets Java 11).
 
-For Android framework reflection, point the JVM workspace configuration at the platform jar for the API level you want to model, via the `jvm.androidJar` metadata key or `JvmWorkspaceConfiguration.androidJar`. Keep application/library jars in `jvm.classpath`, and reserve `jvm.androidJar` for the Android platform jar. See `docs/android-platform-setup.md` for details.
+Android subprojects (`:android`, `:android:sample`) are included automatically when an Android SDK is detected via `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or `local.properties` (`sdk.dir`), and skipped automatically otherwise. Override with `-PincludeAndroid=true` or `-PincludeAndroid=false`.
+
+For Android framework metadata:
+
+- **Desktop / JVM**: configure `jvm.androidJar` (or `JvmWorkspaceConfiguration.androidJar`) with the platform `android.jar` for your target API level.
+- **Android on-device**: configure `jvm.androidDex` with a D8-converted `android.dex` (see [android/EMBEDDING.md](android/EMBEDDING.md)). The `:android:sample` app auto-generates `android.dex` from the local Android SDK's `android.jar` at build time via `generateAndroidFrameworkDex`.
+- Keep application/library jars and `.dex`/`.apk` files in `jvm.classpath`.
+
+See [docs/android-platform-setup.md](docs/android-platform-setup.md) for details.
 
 ## Usage
 
@@ -75,26 +84,27 @@ fun main() {
     )
 
     val result = SemanticPipeline().analyze(chunk)
-    val symbol = result.model.getSymbolAt(Position(2, 11))
+    val symbol = result.model.getSymbolAt(Position(3, 8))
 
     println(symbol?.name)
     println(result.summary.diagnosticCount)
 }
 ```
 
-The returned `SemanticAnalysisResult` exposes the `SemanticModel` plus a lightweight summary. The former `SemanticAnalyzer` / `AnalysisResult` / legacy symbol-table API has been retired; see `docs/semantic-compat.md`.
+The returned `SemanticAnalysisResult` exposes the `SemanticModel` plus a lightweight summary. Checker diagnostics can be suppressed inline with LuaLS-compatible `---@diagnostic` directives (`disable-next-line`, `disable-line`, `disable` / `enable`). See [docs/semantic-compat.md](docs/semantic-compat.md) for API migration notes.
 
 ### JVM workspace interop
 
-`JvmWorkspaceEngine` can reflect JVM classes into synthetic Lua modules so `require("String")`, `require("Arrays")`, and similar patterns resolve through the workspace graph.
+`JvmWorkspaceEngine` reflects JVM classes and parses Android `.dex`/`.apk` libraries into synthetic Lua modules so `import`, `luajava.bindClass`, and `require(...)` resolve through the workspace graph.
 
 Metadata-driven integration keys:
 
 - `jvm.classes`: fully-qualified class names to mount directly
 - `androlua.imports`: AndroLua-style simple import names resolved through JVM import prefixes
-- `jvm.classpath`: newline-separated jar or directory entries used to build a reflective class loader
-- `jvm.androidJar`: optional path to an Android platform `android.jar`, appended to the effective reflective classpath
-- `jvm.importPrefixes`: newline-separated prefix list used for simple-name import resolution
+- `jvm.classpath`: newline-separated or array entries of jars, class directories, `.dex`, or `.apk` libraries
+- `jvm.androidJar`: optional path to an Android platform `android.jar` (JVM reflection)
+- `jvm.androidDex`: optional path to a D8-converted Android platform `android.dex` (pure-Kotlin DEX reader, ideal on Android devices)
+- `jvm.importPrefixes`: prefix list used for simple-name import resolution
 
 Or configure the JVM engine directly:
 
@@ -103,14 +113,12 @@ val engine = JvmWorkspaceEngine(
     configuration = JvmWorkspaceConfiguration(
         classes = linkedSetOf("java.util.Locale"),
         androluaImports = listOf("String"),
-        classpathEntries = listOf("libs/example.jar"),
-        androidJar = "/opt/android/platforms/android-34/android.jar",
+        classpathEntries = listOf("libs/example.jar", "libs/classes.dex"),
+        androidJar = "/path/to/android-sdk/platforms/android-35/android.jar",
         importPrefixes = listOf("java.lang", "android.widget")
     )
 )
 ```
-
-The structured configuration is merged with per-workspace metadata, letting embedding applications provide a default class loader or classpath while still honoring workspace-specific AndroLua imports.
 
 Minimal workspace query example:
 
@@ -125,7 +133,7 @@ import io.github.dingyi222666.luaparser.semantic.workspace.VirtualPath
 fun main() {
     val path = VirtualPath.of("main.lua")
     val configuration = JvmWorkspaceConfiguration(
-        androidJar = "/opt/android/platforms/android-35/android.jar",
+        androidJar = "/path/to/android-sdk/platforms/android-35/android.jar",
         androluaImports = listOf("TextView"),
         importPrefixes = listOf("java.lang", "android.widget")
     )
@@ -145,60 +153,74 @@ fun main() {
     val queries = LuaWorkspaceQueryFacade(snapshot)
 
     println(queries.diagnostics(path))
-    println(queries.hover(path, Position(3, 15))?.typeInfo?.displayName)
+    println(queries.hover(path, Position(4, 8))?.typeInfo?.displayName)
 }
 ```
 
 Source-level Android-Lua patterns recognized by the JVM workspace layer:
 
 - `import "java.lang.String"` exposes `String` as a visible reflected module symbol.
-- `import "java.util.*"` resolves top-level classes discoverable from that package on the active JVM classpath/runtime image.
+- `import "java.util.*"` resolves top-level classes discoverable from that package on the active JVM classpath/runtime image or mounted DEX libraries.
 - `local import = require("import")` followed by `import("java.util.Locale")` resolves the reflected class type for the assigned local.
 - `luajava.bindClass("java.util.Locale")` resolves the reflected class type for the assigned local.
 
 ### Language server
 
-A JVM `lsp4j` server is available under `io.github.dingyi222666.luaparser.lsp` and can be launched over stdio:
+A JVM `lsp4j` server lives under `io.github.dingyi222666.luaparser.lsp`. Build a self-contained runnable fat jar or launch directly via Gradle:
 
 ```bash
+# Build runnable fat jar (recommended for VS Code, Monaco demo, and editors)
+./gradlew lspFatJar
+java -jar build/libs/luaparser-lsp-all.jar
+
+# Or stage thin jar + runtime dependencies into build/lsp/lib/
+./gradlew stageLspServer
+
+# Or run directly over stdio via Gradle
 ./gradlew runLuaLanguageServer
 ```
 
-The server maps workspace-backed diagnostics, hover, completion, and goto-definition queries through `LuaWorkspaceQueryFacade`. Workspace symbol search (`workspace/symbol`) matches case-insensitively and ranks name-prefix matches ahead of mid-name substring matches.
-
-Example client settings payload:
+Example client `workspace/didChangeConfiguration` settings payload:
 
 ```json
 {
   "androlua.imports": ["String", "LinearLayout"],
-  "jvm.classpath": ["build/test-libs/app.jar"],
-  "jvm.androidJar": "/opt/android/platforms/android-34/android.jar",
+  "jvm.classpath": ["libs/app.jar", "libs/classes.dex"],
+  "jvm.androidJar": "/path/to/android-sdk/platforms/android-35/android.jar",
   "jvm.importPrefixes": ["java.lang", "android.widget"]
 }
 ```
 
-See `docs/language-server-usage.md` for capabilities and request examples.
-
-## Documentation
-
-- [Production readiness guide](docs/production-readiness.md): setup, usage, verification boundaries, known limitations, and extension points.
-- [Android-Lua architecture notes](docs/android-lua-architecture.md)
-- [Android-Lua import and LuaJava behavior](docs/android-lua-import-luajava.md)
-- [Android-Lua compatibility matrix](docs/android-lua-compatibility-matrix.md)
-- [Android-Lua library model notes](docs/android-lua-library-models.md)
-- [Android-Lua corpus verification](docs/android-lua-verification.md)
-- [Android platform setup](docs/android-platform-setup.md)
-- [Java interop model guide](docs/java-interop-model.md)
-- [JVM reflection and classloader design](docs/jvm-reflection-classloader-design.md)
-- [JVM language-server usage](docs/language-server-usage.md)
-- [Semantic compatibility policy](docs/semantic-compat.md)
-- [Test strategy and inventory](docs/test-strategy.md)
+See [docs/language-server-usage.md](docs/language-server-usage.md), [editors/vscode/README.md](editors/vscode/README.md), [tools/monaco-lsp-demo/README.md](tools/monaco-lsp-demo/README.md), and [android/EMBEDDING.md](android/EMBEDDING.md) for editor and embedding setup.
 
 ## Validation
 
-- `./gradlew check` is the default local validation path.
-- Native host test execution is opt-in with `-PrunNativeHostTests=true`.
-- JVM interop coverage lives in `src/jvmTest/kotlin/interop/jvm/JvmWorkspaceEngineTest.kt`; LSP coverage lives in `src/jvmTest/kotlin/lsp/LuaLanguageServiceTest.kt`.
+```bash
+./gradlew jvmTest          # JVM unit, semantic, interop, and LSP tests
+./gradlew jsNodeTest       # Kotlin/JS Node.js test suite
+./gradlew linuxX64Test     # Kotlin/Native test suite on Linux x64 (or macosArm64Test on Apple Silicon)
+./gradlew lspFatJar        # Runnable LSP fat jar
+```
+
+- Windows Kotlin/Native host tests (`mingwX64Test`) are opt-in with `-PrunNativeHostTests=true`.
+- When an Android SDK is available, build the Android library and sample app with `./gradlew :android:assembleRelease :android:sample:assembleDebug :android:sample:assembleRelease`.
+- JVM interop coverage lives in `src/jvmTest/kotlin/interop/jvm/`; LSP coverage lives in `src/jvmTest/kotlin/lsp/`.
+
+## Documentation
+
+- [JVM language-server usage](docs/language-server-usage.md)
+- [Android embedding guide](android/EMBEDDING.md)
+- [Android sample app](android/sample/README.md)
+- [VS Code extension](editors/vscode/README.md)
+- [Monaco LSP web demo](tools/monaco-lsp-demo/README.md)
+- [Production readiness guide](docs/production-readiness.md)
+- [Android-Lua architecture notes](docs/android-lua-architecture.md)
+- [Android-Lua import and LuaJava behavior](docs/android-lua-import-luajava.md)
+- [Android-Lua compatibility matrix](docs/android-lua-compatibility-matrix.md)
+- [Android platform setup](docs/android-platform-setup.md)
+- [Java interop model guide](docs/java-interop-model.md)
+- [JVM reflection and classloader design](docs/jvm-reflection-classloader-design.md)
+- [Semantic compatibility policy](docs/semantic-compat.md)
 
 ## Publishing
 

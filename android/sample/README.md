@@ -33,47 +33,47 @@ android/sample/
     │   └── LocalSocketStreamProvider.kt  client half of the LocalSocket (CustomConnectProvider)
     ├── res/                              layout (CodeEditor), theme, colors, strings
     └── assets/
-        ├── project/                      the REAL demo corpus (tools/monaco-lsp-demo/workspace):
-        │   │                             main.lua + adapter/ + model/ + mods/ + views/ +
-        │   │                             layout/ + image/ + libs/classes.dex
-        │   └── manifest.txt              one project-relative path per line (AssetManager
-        │                                 cannot list directories — the bootstrapper reads this)
-        └── textmate/                     source.lua grammar + language-configuration + lua-dark theme
+        └── project/                      the REAL demo corpus (tools/monaco-lsp-demo/workspace):
+                                          main.lua + adapter/ + model/ + mods/ + views/ +
+                                          layout/ + image/ + libs/classes.dex
+            └── manifest.txt              one project-relative path per line (AssetManager
+                                          cannot list directories — the bootstrapper reads this)
 ```
 
 ## Build and run
 
-Builds and tests run only on `dingyi@10.1.1.14`. The configured remote workspace
-is `/home/dingyi/projects/lua-parser-android-e2e`, with JDK 17 and Android SDK 35.
-Run the orchestration script from the repository root:
+Requires **JDK 17** and an **Android SDK** (`ANDROID_HOME` / `ANDROID_SDK_ROOT`
+or `sdk.dir` in `local.properties`) with Android platform 35 and build-tools
+(for `d8`).
+
+From the repository root:
 
 ```bash
-bash tools/android-e2e-remote.sh
+# Build debug APK
+./gradlew :android:sample:assembleDebug
+
+# Build R8-minified release APK (signed with debug key for local testing)
+./gradlew :android:sample:assembleRelease
+
+# Install debug APK to a connected device or emulator
+./gradlew :android:sample:installDebug
 ```
 
-The script syncs source, executes Gradle over SSH, boots the remote
-`lua-parser-e2e28` AVD if needed, installs the release APK and instrumentation
-APK, and runs Android E2E. No local Gradle process is started. Logs are saved
-under `build/android-e2e` **on the remote host**. A failed instrumentation test
-returns a nonzero script status, even when `am instrument` returns zero.
+Release uses R8 and includes a Baseline Profile (`src/main/baseline-prof.txt`).
+It is signed with the debug key for local testing and is not a store signing
+setup.
 
-`ANDROID_E2E_BUILD_TYPE=debug` selects a diagnostic debug APK.
-`ANDROID_READY_BUDGET_MS` controls the E2E wait budget; increasing it is for
-investigation and does not demonstrate the startup performance target.
-Release uses R8 and includes a Baseline Profile. This sample is signed with the
-debug key for installation on the test emulator; it is not a store signing setup.
+## Android framework DEX generation
 
-The remote host has no KVM/nested virtualization, so this AVD uses software
-emulation. Emulator boot time is excluded from app startup measurements.
+The device-side JVM/Dex interop surface needs Android framework class metadata.
+The `generateAndroidFrameworkDex` Gradle task in
+`android/sample/build.gradle.kts` runs automatically during every build:
 
-## Package the Android framework DEX
-
-The device-side JVM/Dex interop surface needs framework class metadata. The APK carries
-`android.dex`, generated on the remote build host from its installed Android platform with D8:
-
-1. use `<$ANDROID_HOME>/platforms/android-35/android.jar` as D8 input;
-2. write the output as `android/sample/src/main/assets/android.dex`;
-3. build and install the APK.
+1. locates `build-tools/*/d8` and `platforms/android-35/android.jar` (or the
+   latest installed platform) under your Android SDK;
+2. converts `android.jar` to `build/generated/assets/androidFrameworkDex/android.dex`;
+3. packages it as `assets/android.dex` inside the APK (no binary `android.dex`
+   is committed to git).
 
 On first run `MainActivity` copies `assets/android.dex` to
 `filesDir/android.dex` and advertises that **absolute path** to the server as
@@ -152,16 +152,14 @@ Current measurements and verification limits are recorded in [PERFORMANCE.md](PE
   `MainActivity` tags.
 * A previous run left a server bound to the socket name: the abstract socket
   dies with the app process, so force-stopping the app clears it.
-* lsp4j version: the sample pins lsp4j **0.23.1** to match the `:android`
-  artifact; sora-editor 0.23.6 was built against 0.24.0 (Gradle resolves to
-  0.23.1). If sora's client ever trips over a missing lsp4j method, bump the
-  two lsp4j lines in `android/sample/build.gradle.kts` to 0.24.0.
+* lsp4j version: the sample inherits **org.eclipse.lsp4j 0.24.0** transitively
+  from `:android`, matching sora-editor 0.23.6's runtime dependency.
 
-## CI / follow-ups
+## CI
 
-`android-verify` currently builds **`:android` only** — this sample is not
-compiled by CI yet. Follow-up: add `:android:sample:assembleDebug` to the
-workflow after the remote sample/E2E performance checks are settled.
+`.github/workflows/ci.yml` builds `:android:assembleRelease`,
+`:android:sample:assembleDebug`, and `:android:sample:assembleRelease` on
+GitHub-hosted runners on every push to `main` and pull request.
 
 ## sora API notes (version-sensitive bits)
 

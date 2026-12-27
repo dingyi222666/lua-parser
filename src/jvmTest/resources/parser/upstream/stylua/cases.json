@@ -1,0 +1,902 @@
+[
+  {
+    "id": "inputs/ambiguous-syntax-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/963\nlocal value = nil\n\n(Foo):Call()\n\nlocal tbl = {}\n\n(Foo):Call()\n\nlocal x = 1\n\n(Foo):Call()\n\nlocal x = \"value\"\n\n(Foo):Call()\n\nlocal x = function() end\n\n(Foo):Call()\n"
+  },
+  {
+    "id": "inputs/ambiguous-syntax-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = call \"\";\n(foo or bar and baz)(bar)\n\nlocal x = call {};\n(foo or bar and baz)(bar)\n\nlocal x = identifier;\n(foo or bar and baz)(bar)\n\nlocal x = (identifier);\n(foo or bar and baz)(bar)\n\nlocal x = x.y;\n(foo or bar and baz)(bar)\n\nlocal x = x[\"y\"];\n(foo or bar and baz)(bar)\n"
+  },
+  {
+    "id": "inputs/ambiguous-syntax.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local baz = foo(bar);\n(foo and x or y)(bar)\n\nfunction foobar()\n\tlocal baz = foo(bar);\n\t(baz and x or y)(bar)\nend\n"
+  },
+  {
+    "id": "inputs/anonymous-function-internal-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/627\nt = t or function()\n\tprint(\"Hello, World\") -- comment\nend\n\nt = t or function()\n\tprint(\"Hello, World\")\nend\n"
+  },
+  {
+    "id": "inputs/anonymous-function.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = function(bar, baz) print(foo) end\ncall(function(x,y) local x = test end)"
+  },
+  {
+    "id": "inputs/assignment-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/416\nlocal variable = call(somethingToCall().foo.bar.baz, \"some super long string that will stay on this line aaaaaaaaaaaaaaaaa\") -- a comment\n\t.. \"another string\"\n"
+  },
+  {
+    "id": "inputs/assignment-comments-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/662\nlocal a, b\n= 1 -- adoc\n, 2 -- bdoc\n\nlocal a -- adoc\n, b -- bdoc\n= 1, 2\n"
+  },
+  {
+    "id": "inputs/assignment-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local isValid =\n\t-- Allow nil for conditional declaration\n\tcontextType == nil or\n\t(contextType[\"$$typeof\"] == REACT_CONTEXT_TYPE and\n\t\tcontextType._context == nil) -- Not a <Context.Consumer>\n\nlocal isValid = -- Allow nil for conditional declaration\n\tfoo\n\nlocal isValid = -- test comment\n\t-- Allow nil for conditional declaration\n\tcontextType == nil or\n\t(contextType[\"$$typeof\"] == REACT_CONTEXT_TYPE and\n\t\tcontextType._context == nil) -- Not a <Context.Consumer>\n\n-- https://github.com/JohnnyMorganz/StyLua/issues/340\nlocal useDisposableConcast =\n\t-- * Refetching uses a disposable Concast to allow refetches using different\n\t-- options/variables, without permanently altering the options of the\n\t-- original ObservableQuery.\n\tnewNetworkStatus == NetworkStatus.refetch or\n\t-- * The fetchMore method does not actually call the reobserve method, but,\n\t-- if it did, it would definitely use a disposable Concast.\n\tnewNetworkStatus == NetworkStatus.fetchMore or\n\t-- * Polling uses a disposable Concast so the polling options (which force\n\t-- fetchPolicy to be \"network-only\") won't override the original options.\n\tnewNetworkStatus == NetworkSt\n"
+  },
+  {
+    "id": "inputs/assignment.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local      foo    =      'bar'       \nlocal   bar       ,       baz     = 1   ,   2    "
+  },
+  {
+    "id": "inputs/block-empty-lines.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function foo()\n\n\tlocal x = 1\n\n\n\treturn true\n\nend\n\nfunction bar()\n\n\n\treturn\n\n\nend\n\ndo\n\n\t-- comment\n\tlocal x = 1\n\n\n\tlocal foo = bar\n\n\t-- comment\n\nend"
+  },
+  {
+    "id": "inputs/comments-before-punctuation.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/778\n-- comments should stay before punctuation to ensure type assertions work in sumneko-lua\n\nfunction fun(\n\ta --[[ a commnet]],\n\tb\n)\nend\n\nlocal tab = {\n\ta = 1 --[[@as integer ]],\n\tb = 1,\n}\n\ncall(\n\tlong_argument_name --[[@as integer ]],\n\tlong_argument_name,\n\tlong_argument_name,\n\tlong_argument_name,\n\tlong_argument_name\n)\n"
+  },
+  {
+    "id": "inputs/comments-buffer.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo_result = foo( --a comment\n\t\"oof\"\n)\n\nlocal expr_result = 1 + 2 + 3 + 4 + 5 --a comment\n\t+ 6 + 6 + 8\n\nprint\"text\" --a comment\nfoo{bar = baz} -- comment\n\nfor foo, -- test\nbar in \nnext, -- comment\nvalue\ndo\n\tprint(\"test\", -- comment\n\t\t\"foo\"\n\t)\nend\n\nif code == 9 -- \\t\nor code == 32 -- <space>\n   then\n    print(code)\nend\n\nreturn foo, -- a comment\nbar"
+  },
+  {
+    "id": "inputs/comments-function-args.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "foo( -- comment\nbaz\n)\n\nfoo(\nbaz, -- comment\nbar\n)\n\nfoo (\n\tbaz,\n\t-- comment\n\tbar\n)\n\nfoo(baz, \nbar -- comment\n)\n\nfoo(baz, bar) -- comment\n\nfoo(\n\t-- comment\n\tbaz,\n\tbar\n)\n"
+  },
+  {
+    "id": "inputs/comments-function-params.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function sayHello(\n\tname,    -- YourName\n\tfoo,--baz\n\tgreeting -- Message\n)\n\treturn greeting .. \", \" .. name\nend"
+  },
+  {
+    "id": "inputs/comments-indented-block.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function foo()\n    local x = 1\n    local y = 1\n\n    -- comment\nend\n\nif foo then\n    local x = 1\n    -- comment\nend"
+  },
+  {
+    "id": "inputs/comments-keep-multiline.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "if\n\tthis -- foobar\nthen\nelseif\n\tfoobar or code == 10 -- \\n\nthen\n\tpos = 1\n\tlexer.line = 1\n\tlexer.lineStart = pos - 1\nend\n\nlocal function coerceToMap(mapLike)\n\treturn instanceOf(mapLike, Map) and mapLike -- ROBLOX: order is preservered\n\t\tor Map.new(Object.entries(mapLike)) -- ROBLOX: order is not preserved\nend\n\nif -- comment\n\tfoo\nthen\nend\n\nif\n\tfoo\n\t-- comment\nthen\nend\n\nwhile -- commend\n\tfoo\ndo\nend\n\nwhile\n\tfoo\n\t-- comment\ndo\nend\n\ndo\n\treturn foo -- comment\n\t\tor bar, -- comment\n\t\tbaz and foo\nend\n\nlocal x = foo -- comment\n\t\tor bar, -- comment\n\t\tbaz and foo\n"
+  },
+  {
+    "id": "inputs/comments-multiline-expression-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/386\nrepeat x = x + 1 until z * (\n\tx + y -- comment\n)\n\nrepeat x = x + 1 until z * (\n\tx + y -- comment\n) < 2\n"
+  },
+  {
+    "id": "inputs/comments-multiline-expression.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local val = 1 + 2+ 1 -- add\nfoo = bar or #baz -- test\nlocal foo = bar or (baz and foo) -- test\n\n-- Stop Movement\nif\n\t-- Moved for at least 0.1 seconds\n\t((tick() - Player.PlayerDataLocal.IsRunningTimeStamp.Value) > 0.1) and     -- Speed is less than threshold\n\t(Utility.Vec3XZLengthSquared(Player.Character.PrimaryPart.Velocity) <= RunThresholdSpeedSqr)\nthen --0.01\n\tPlayer.PlayerDataLocal.IsRunning.Value = false\nend"
+  },
+  {
+    "id": "inputs/comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "--[[Testing this]]\nlocal function foo(bar, baz) print(bar,baz) end --this is a nice function  \nlocal test = {}--this comment should stay  \n\n\nlocal y = foo\n-- comment line 1\n-- comment line 2, should not be split from above comment\nlocal x = test"
+  },
+  {
+    "id": "inputs/complex-args.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "React.createElement(\"span\", { key = id }, React.createElement(Consumer, nil, function()\n\treturn React.createElement(\"span\", nil, \"inner\")\nend), React.createElement(\"span\", nil, \"outer\"))"
+  },
+  {
+    "id": "inputs/condition-operator-precedence.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local instance = someReallyLongConditionExtremelyLongSoLongYourMindWillMelt\n\tand someReallyLongCondition\n\tand someOtherReallyLongCondition\n\tor somethingElse\n"
+  },
+  {
+    "id": "inputs/condition-parentheses-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/389\nrepeat\n\tx = x + 1\nuntil (x + y < 2) -- comment\n"
+  },
+  {
+    "id": "inputs/condition-parentheses.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "if (foo) then\n\tprint(\"true\")\nelseif (bar) then\n\tprint(\"false\")\nend\n\nwhile (foo) do\n\tprint(\"true\")\nend\n\nrepeat\n\tprint(\"yes\")\nuntil (foo)"
+  },
+  {
+    "id": "inputs/context-long-lines.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "do\n\tlocal region = Region3.new(part.Position - (0.5 * part.Size), part.Position + (0.5 * part.Size))\n\n\tdo\n\t\tdo\n\t\t\treturn function(...)\n\t\t\t\tcallback(LOG_FORMAT:format(os.date(\"%H:%M:%S\"), key, level, fmt.fmt(...)))\n\t\t\tend\n\t\tend\n\tend\n\n\tself.digits = math.ceil(math.log10(math.max(math.abs(self.props.maxValue), math.abs(self.props.minValue))))\nend\n\nlocal gamemodes, keysById, idsByKey = createDataIndex(script.AllGamemodes, validateGamemodeSchema)\n\nHealthRegen.ValidateInstance = t.intersection(ComponentUtil.HasComponentValidator(\"Health\"), ComponentUtil.HasComponentValidator(\"Target\"))"
+  },
+  {
+    "id": "inputs/do-block.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "do local x = 5 end"
+  },
+  {
+    "id": "inputs/double-unary-minus.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = -(-foo)\nlocal y = - -foo\n\nlocal z1 = -(-foo) -- bar\nlocal z2 = - -foo -- baz\n\n-- Repeated unary minus that exceeds column width should not collapse into a comment (https://github.com/JohnnyMorganz/StyLua/issues/1075)\n_ = (- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - 5)"
+  },
+  {
+    "id": "inputs/empty-function-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local function noop() -- comment\nend\n\nfunction noop()\n\t-- comment\nend\n\ncall(function()\n\t-- comment\n\nend)"
+  },
+  {
+    "id": "inputs/empty-function.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local function noop() end\n\nfunction noop() end\n\ncall(function() end)"
+  },
+  {
+    "id": "inputs/eof-1.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = 1\n\n\n\n"
+  },
+  {
+    "id": "inputs/eof-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = 1\n-- this is a comment"
+  },
+  {
+    "id": "inputs/eof-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = 1\n\n\n-- this is a comment\n\n\n"
+  },
+  {
+    "id": "inputs/excess-parentheses-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/1033\n\n_ = {\n  (\"foo\"),\n  (\"foo\"),\n  -- (\"foo\")\n  -- (\"foo\")\n  -- (\"foo\")\n  (\"foo\"),\n  (\"foo\")\n}\n"
+  },
+  {
+    "id": "inputs/excess-parentheses-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = (bar) -- test\n\n-- https://github.com/JohnnyMorganz/StyLua/issues/530\ncall(\n\t-- comment\n\t(foo)\n)\n"
+  },
+  {
+    "id": "inputs/excess-parentheses-dont-remove.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/609\n-- Indicate precedence\nlocal _ = (not true) == true\nlocal _ = (not true) and false\n\n-- https://github.com/JohnnyMorganz/StyLua/issues/623\n-- Changes meaning\nlocal y = (-X) ^ Y\n"
+  },
+  {
+    "id": "inputs/excess-parentheses.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x\nsomething((x))\n\nlocal x = (1 + 2) * 3\nlocal y = ((1) * 3)\nlocal z = (...) == nil and foo or bar\nlocal foo = not (bar and baz)\nlocal bar = (#bar) and baz\nlocal cond = condition and (not object or object.Value == y)\nlocal baz = (-4 + 3) * 2\n\n({}):foo();\n(\"hello\"):format()\n\nfunction x()\n\treturn 1, 2\nend\n\nprint(x())\nprint((x()))\nprint(((x())))\n\npath = (function()\n  return true\nend)()\n\n-- The following should have parentheses removed, but if they were a Prefix, they wouldn't be removed\nlocal x = ({})\nlocal y = (\"hello\")\nlocal z = (function()\n\treturn true\nend)\n"
+  },
+  {
+    "id": "inputs/function-call-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local App = Roact.createElement(\"Frame\", {\n\tSize = UDim2.new(0,0,0,0),\n\tPosition = UDim2.new(0,0,0,0)\n}, {\n\tChild1 = Roact.createElement(\"TextLabel\", {\n\t\tText = \"foo\",\n\t\tAnchorPoint = Vector2.new(0, 0), -- comment\n\t\tfoo = bar\n\t}),\n\n\tChild2 = Roact.createElement(\"TextLabel\", {\n\t\tText = \"foo\",\n\t\tAnchorPoint = Vector2.new(0, 0),\n\t\tfoo = bar\n\t}),\n})\n\ndoSomething({\n\taLongKey = aLongValue,\n\tanotherLongKey = anotherLongValue\n}, notATableLiteral, {\n\taLongKey = anotherLongValue,\n\tanotherLongKey = aLongValue\n})\n\ntable.sort(recommendedDeveloperProducts, function(a, b)\n\treturn a.amount < b.amount\nend)"
+  },
+  {
+    "id": "inputs/function-call-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "setmetatable({\n\t_words = words,\n\t_morewords = words,\n\t_evenmorewords = words,\n\t_words = words,\n\t_morewords = words,\n\t_evenmorewords = words,\n}, Class)\n\nfoo({\n\tfoo = bar,\n}, baz, {\n\tbar = baz,\n})\n\nRoact.createElement(\"Frame\", {\n\tfoo = bar, bar = baz,\n}, self.props[Roact.Children])"
+  },
+  {
+    "id": "inputs/function-call-4.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "Roact.createElement(\"ImageLabel\", {\n\tSize = UDim2.new(\n\t\t0,\n\t\tTextService:GetTextSize(self.props.PhysicalTool.Name, 16, Enum.Font.SourceSansBold, Vector2.new(100000, 100000)).X\n\t\t\t+ 10,\n\t\t0,\n\t\t20\n\t),\n})"
+  },
+  {
+    "id": "inputs/function-call-5.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function GamepadModule.gamepadLinearToCurve(thumbstickPosition)\n\treturn Vector2.new(\n\t\tmath.clamp(\n\t\t\tmath.sign(thumbstickPosition.X)\n\t\t\t\t* fromSCurveSpace(SCurveTransform(toSCurveSpace(math.abs(thumbstickPosition.X)))),\n\t\t\t-1,\n\t\t\t1\n\t\t),\n\t\tmath.clamp(\n\t\t\tmath.sign(thumbstickPosition.Y)\n\t\t\t\t* fromSCurveSpace(SCurveTransform(toSCurveSpace(math.abs(thumbstickPosition.Y)))),\n\t\t\t-1,\n\t\t\t1\n\t\t)\n\t)\nend\n"
+  },
+  {
+    "id": "inputs/function-call-6.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- hug table braces with parentheses\n\nprint({ foo_variable = \"some long value\", foo_variable = \"some long value\", foo_variable = \"some long value\", foo_variable = \"some long value\", })\n\nprint({ foo_variable = \"somenge\", foo_variable = \"malue\", foo_variable = \"alueeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\" })\n\n-- but not if there is a comment present\n\nfoo( -- test\n   { bar })\n\nfoo( -- test\n\t{\n\t   bar\n\t}\n)\n\n"
+  },
+  {
+    "id": "inputs/function-call-7.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/298\ndo\n\treturn Roact.createElement(StyleContext.Provider, {\n\t\tvalue = styleObject,\n\t}, Roact.oneChild(self.props[Roact.Children]))\nend\n"
+  },
+  {
+    "id": "inputs/function-call-8.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function_call((\"hello\" .. \"darkness\" .. \"my\" .. \"old\" .. \"friend\" .. \"hello\" .. \"darkness\" .. \"my\" .. \"old\" .. \"friend\" .. \"!!!!!!!!!!!!\"):call())\n"
+  },
+  {
+    "id": "inputs/function-call-argument-leading-trivia.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/290\nlocal foo = foo(\n\n\tfoo,\n\n\tbar\n)\n\nlocal foo = foo(\n\tfoo,\n\n\tbar\n)\n\nreturn function()\n\tcall(function()\n\t\tlocal abortSelfPromise = abortSelf(\n\t\t\tfunction()\n\t\t\t\treturn Promise.resolve(true)\n\t\t\tend,\n\n\t\t\tfunction()\n\t\t\t\treturn Promise.new(function(newResolve)\n\t\t\t\t\tresolve = newResolve\n\t\t\t\tend)\n\t\t\tend\n\t\t)\n\tend)\nend\n\n"
+  },
+  {
+    "id": "inputs/function-call-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/307#issuecomment-980594322\ncall(\n\tparam_a -- this is cool\n\t, param_b\n)\n"
+  },
+  {
+    "id": "inputs/function-call-comments-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/473\ncall(--[[-------------------------------------------------------------------------------------------------------------]])\n"
+  },
+  {
+    "id": "inputs/function-call-comments-4.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/648\nfunction foo(f, g, a, b, c)\n\treturn f(a)\n\t\tor g(b and c\n\t\t\t-- a somewhat strange location to describe something\n\t\t\tor false\n\t\t\t-- yes, this newline might not have been intended\n\t\t)\nend\n"
+  },
+  {
+    "id": "inputs/function-call-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local AppRodux = RoactRodux.connect(\n\tfunction(state, props)\n\t\treturn {\n\t\t\t\n\t\t}\n\tend\n\t-- function(dispatch)\n\t--   return {\n\t--     setCrossSize = function(crossSize)\n\t--       dispatch({\n\t--         type = \"SetCrossSize\",\n\t--         crossSize = crossSize\n\t--       })\n\t--     end\n\t--   }\n\t-- end\n)(AppComponent)"
+  },
+  {
+    "id": "inputs/function-call-multiline-comment.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/543\n-- no need to expand\n\ncall(item, --[[param=]] false)\n\ncall(--[[ we don't use it ]]true)\n\ncall(\n\t--[[\n\t\tthis comment spans\n\t\tmultiple lines\n\t]]\n\tfalse\n)\n\nx(\n\ttrue,\n\t90210\n\t--[[\n\t\tcolor wheel is time-reversed\n\t]],\n\t--[[ frobnikate the widget ]]\n\tfalse,\n\ttrue\n\t--[[ spin the tesla coils ]]\n)\n"
+  },
+  {
+    "id": "inputs/function-call.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "call \"string\" \ncall {foo='bar',baz=1}  \ncall  (x,y, z)   "
+  },
+  {
+    "id": "inputs/function-def-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function func(\n\tparam_a -- description of a\n\t, param_b -- description of b\n) end\n"
+  },
+  {
+    "id": "inputs/function-def-multiline.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function foo(foooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo, barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr) end\n\nfunction foo(foooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo, barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr)\nend\n\nfunction foobar(fooooo, barrrrrrrrrr, bazzzzzzzzzzzzzzz, fooooooooooo, bazzzzzzzzzzzzzzzzzzz, barrrrrrrrrrrrrrrrrrrrrrrr)\n\tprint(\"test\")\nend\n\ndo\n\tfunction foo(fooooo, barr -- test\n\t)\n\t\tprint(\"test\")\n\tend\nend\n\ndo\n\tfunction bar(foooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo, barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr)\n\tend\nend\n\nlocal x = {\n\tfunc = function (fooooo, bar --test\n\t)\n\t\tprint(\"test\")\n\tend,\n}"
+  },
+  {
+    "id": "inputs/function-definition-multiline-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/830\nlocal a_very_long_variable_name_given_that_is_bigger_than_width_upper_limit_but_unfortunately_can_not_be_made_shorter = function()\n\tprint(\"Hello\")\nend\n"
+  },
+  {
+    "id": "inputs/generic-for-hug.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/405\ndo\n\tfor _,v in ipairs({\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t}) do\n\tend\nend\n\ndo\n\tfor _,v in ipairs {\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t} do\n\tend\nend\n\n-- These cases should not hug:\ndo\n\tfor _,v in ipairs({\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t}) -- comment\n\tdo\n\tend\nend\n\ndo\n\tfor _,v in ipairs(foo and {\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t} or bar)\n\tdo\n\tend\nend\n\ndo\n\tfor _,v in call(function()\n\t\treturn { test, another }\n\tend) do\n\tend\nend\n\ndo\n\tfor _,v in call({\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t}), anotherThing do\n\tend\nend\n\ndo\n\tfor _,v in call({\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t}, \"failure case\") do\n\tend\nend\n\ndo\n\tfor _,v in call({\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t})(true) do\n\tend\nend\n\ndo\n\tfor _,v in x.y.z.call({\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t}) do\n\tend\nend\n\ndo\n\tfor _,v in foo and call({\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t}) or otherCall() do\n\tend\nend\n\ndo\n\tfor _,v in (foo({\n\t\tKind.SELECTION_sET,\n\t\tKind.DIRECTIVE,\n\t\tKind.OEPRATION_DEFINITION,\n\t\tKind.INLINE_FRAGMENT,\n\t\tKind.FRAGMENT_DEFINITION,\n\t\tKind.ARGUMENT,\n\t}) or true) do\n\tend\nend\n\ndo\n\tfor _,v in \"thissssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\" do\n\tend\nend\n"
+  },
+  {
+    "id": "inputs/generic-for-multiline-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/579\nfor _, item in\n\t-- comment\n\tcall()\ndo\nend\n\n\nfor _, item in -- comment\n\tcall()\ndo\nend\n\n\nfor _, item in           -- comment\n\n\tcall()\ndo\nend\n"
+  },
+  {
+    "id": "inputs/generic-for-multiline.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local function system(world)\n\tfor id, model, lasering, transform in world:query(Components.Model, Components.Lasering, Components.Transform, Components.Mothership) do\n\tend\nend\n\nlocal function system(world)\n\tfor id, model, lasering, transform, id, model, lasering, transform, id, model, lasering, transform, id, model, lasering, transform in world:query(Components.Model, Components.Lasering, Components.Transform, Components.Mothership) do\n\tend\nend\n\nlocal function system(world)\n\tfor id, model, lasering, transform, id, model, lasering, transform, id, model, lasering, transform, id, model, lasering, transform in world:query(Components.Model, Components.Lasering, Components.Transform, Components.Mothership, Components.Mothership) do\n\tend\nend\n"
+  },
+  {
+    "id": "inputs/generic-for.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "for   i,v  in pairs(table) do print(i,v) end"
+  },
+  {
+    "id": "inputs/hang-binop-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local function logTiger(tiger, depth)\n\tlog(\n\tstring.rep(\"  \", depth) ..\n\t\"- \" ..\n\t-- need to explicitly coerce to a string\n\ttiger.type and (tiger.type.name or tostring(tiger.type)) or \"[r00t]\",\n\t\"[\" ..\n\ttiger.commonExtraTentacles ..\n\t(tiger.pendingPartyHats and \"*\" or \"\") ..\n\t\"]\"\n\t)\n\tend\n\t\nlocal function logTiger(tiger, depth)\n\tlog(\n\tstring.rep(\"  \", depth) ..\n\t-- need to explicitly coerce to a string\n\t\"- \" ..\n\ttiger.type and (tiger.type.name or tostring(tiger.type)) or \"[r00t]\",\n\t\"[\" ..\n\ttiger.commonExtraTentacles ..\n\t(tiger.pendingPartyHats and \"*\" or \"\") ..\n\t\"]\"\n\t)\n\tend\n\t"
+  },
+  {
+    "id": "inputs/hang-binop-comments-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/996\n\nlocal function f()\n  local a = \"ab\"\n  a = a:gsub(\"a\".. -- \"\n    'b', function() return \"c\" end)\n  print(a)\nend\n\nf()\n"
+  },
+  {
+    "id": "inputs/hang-binop-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function foo(defaultExport)\n\tif defaultExport == nil then\n\t\tprint(\n\t\t\t\"lazy: Expected the result of a dynamic import() call. \"\n\t\t\t\t.. \"Instead received: %s\\n\\nYour code should look like: \\n  \"\n\t\t\t\t-- Break up imports to avoid accidentally parsing them as dependencies.\n\t\t\t\t-- ROBLOX deviation: Lua syntax in message\n\t\t\t\t.. \"local MyComponent = lazy(function() => req\"\n\t\t\t\t.. \"quire('script.Parent.MyComponent') end)\",\n\t\t\tmoduleObject\n\t\t)\n\tend\nend\n\nfunction bar(defaultExport)\n\tif defaultExport == nil then\n\t\tprint(\n\t\t\t\"lazy: Expected the result of a dynamic import() call. \" ..\n\t\t\t\t\"Instead received: %s\\n\\nYour code should look like: \\n  \" ..\n\t\t\t\t-- Break up imports to avoid accidentally parsing them as dependencies.\n\t\t\t\t-- ROBLOX deviation: Lua syntax in message\n\t      \"local MyComponent = lazy(function() => req\" ..\n\t\t\t\t\"quire('script.Parent.MyComponent') end)\",\n\t\t\tmoduleObject\n\t\t)\n\tend\nend"
+  },
+  {
+    "id": "inputs/hang-binop-rhs-precendence.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local function findMoney()\n\tfor _, existingObject in pairs(workspace:GetChildren()) do\n\t\tif\n\t\t\texistingObject:GetAttribute(\"MoneyID\") == targetCash.id\n\t\t\tand existingObject.Name == targetName .. \".money\"\n\t\tthen\n\t\t\tbreak\n\t\tend\n\tend\nend\n\ndo\n\tdo\n\t\tdo\n\t\t\tdo\n\t\t\t\tdo\n\t\t\t\t\tdo\n\t\t\t\t\t\tdo\n\t\t\t\t\t\t\tfunction Venue:inspectElectrics(inspectElectricParams)\n\t\t\t\t\t\t\t\tlocal id, pedal, fendererID =\n\t\t\t\t\t\t\t\t\tinspectElectricParams.id,\n\t\t\t\t\t\t\t\t\tinspectElectricParams.pedal,\n\t\t\t\t\t\t\t\t\tinspectElectricParams.rendererID\n\t\t\t\t\t\t\t\tlocal fenderer = self._fendererInterfaces[fendererID]\n\n\t\t\t\t\t\t\t\tif fenderer == nil then\n\t\t\t\t\t\t\t\t\tlogger.warn(('Invalid fenderer id \"%s\" for Electric \"%s\"'):format(fendererID, id))\n\t\t\t\t\t\t\t\telse\n\t\t\t\t\t\t\t\t\tself._chorus:send(\"inspectedElectric\", renderer.inspectElectric(id, pedal))\n\n\t\t\t\t\t\t\t\t\t-- When rocker selects an Electric, stop trying to frobnikate the pyramids,\n\t\t\t\t\t\t\t\t\t-- and instead recall the present songs for the next venue.\n\t\t\t\t\t\t\t\t\tif\n\t\t\t\t\t\t\t\t\t\tself._nexusstedSelectionBatch == nil or self._nexusstedSelectionBatch.id\n\t\t\t\t\t\t\t\t\t\t\t~= id\n\t\t\t\t\t\t\t\t\tthen\n\t\t\t\t\t\t\t\t\tend\n\t\t\t\t\t\t\t  end\n\t\t\t\t\t\t\tend\n\t\t\t\t\t\tend\n\t\t\t\t\tend\n\t\t\t\tend\n\t\t\tend\n\t\tend\n\tend\nend\n"
+  },
+  {
+    "id": "inputs/hang-binop.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = x ^ -- comment\n\ty % -- comment\n\tz - -- comment\n\ta <= -- comment\n\tb < -- comment\n\tc >= -- comment\n\td\n"
+  },
+  {
+    "id": "inputs/hang-call-chain-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/747\n\nobj. --\nfunc(). --\nfunc(). --\nfunc()\n"
+  },
+  {
+    "id": "inputs/hang-call-chain-comments-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/890\n\nbuild(): -- comment\ninit():start()"
+  },
+  {
+    "id": "inputs/hang-call-chain-comments-4.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/873\n\nx = a.b -- comment\n{\n  y\n}\n\nconsole.dialog = iup.dialog\n{\n  iup.hbox -- use it to inherit margins\n  {\n    console.prompt,\n  },\n  title = \"Command:\",\n}\n"
+  },
+  {
+    "id": "inputs/hang-call-chain-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- A\na = A()\n\n-- B\n.B()\n\n-- C\n.C()\n"
+  },
+  {
+    "id": "inputs/hang-call-chain-small-prefix.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/514\nlocal function escape(str)\n\treturn (str:gsub(\"\\\\\", \"\\\\\\\\\"):gsub(\"(%c)%f[0-9]\", longControlCharEscapesssssssssssssssssssss):gsub(\"%c\", shortControlCharEscapes))\nend\n\ndo\n\tfunction dec(data)\n\t\tdata = string.gsub(data, '[^' .. chars .. '=]', '')\n\t\treturn (data:gsub('.', function(x)\n\t\t\tif (x == '=') then return '' end\n\t\t\tlocal r, f = '', (chars:find(x) - 1)\n\t\t\tfor i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and '1' or '0') end\n\t\t\treturn r;\n\t\tend):gsub('%d%d%d?%d?%d?%d?%d?%d?', function(x)\n\t\t\tif (#x ~= 8) then return '' end\n\t\t\tlocal c=0\n\t\t\tfor i=1,8 do c=c+(x:sub(i,i)=='1' and 2^(8-i) or 0) end\n\t\t\treturn string.char(c)\n\t\tend))\n\tend\nend\n"
+  },
+  {
+    "id": "inputs/hang-call-chains-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local output = Job\n    :new({\n    command = \"stylua\",\n    args = { \"-\" },\n    writer = api.nvim_buf_get_lines(bufnr, 0, -1, false),\n  })\n    :sync()\n"
+  },
+  {
+    "id": "inputs/hang-call-chains-inline.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/pull/476#issuecomment-1166663080\nlocal function interpolateVariables(title, template, index)\n    return Array.reduce(\n        Array.reduce(Object.keys(template), getMatchingKeyPaths(title), {}), -- aka flatMap\n        replaceKeyPathWithValue(template),\n        title\n    ):gsub(\n        \"%$#\", -- ROBLOX deviation: escaped string\n        tostring(index),\n        1\n    )\nend\n\ndo\n\tTweenService:Create(music, TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Volume = 0 }):Play()\nend\n"
+  },
+  {
+    "id": "inputs/hang-call-chains-static.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/368\nfoo.bar('-------------------------------------------------------------------------------------------------------------')\n\t.returns()\nfoo.bar('--------------------------------------------------------------------------------------------------')\n\t.returns()\n\t.way()\n\t.longer()\n\t.chain()\n"
+  },
+  {
+    "id": "inputs/hang-call-chains.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "Promise.new():andThen(callThis):andThen(function() print(\"test\") end):andThen()\n\nPromise.new():andThen(callThis):andThen({\n    true\n  }):andThen()\n\nthis.is.a.large.start:andThen():andThen(function()\n\tprint(\"test\")\nend):andThen()\n\nlocal f = this:andThen(callThis):andThen({\n\ttrue\n}).X.Y.Z\n\nthis:andThen(callThis):andThen({\n\ttrue\n}).X.Y.Z:andThen():andThen()\n\nfunction foo()\n\tPromise.new():andThen(callThis):andThen(function() print(\"test\") end):andThen()\nend\n\nlocal x = {\n\tpromise = Promise.new():andThen(callThis):andThen(function() print(\"test\") end):andThen()\n}"
+  },
+  {
+    "id": "inputs/hang-equality-op.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "assert(StringToHex(HexToString(\"05 e0 81 91 24 cb b2 2c 49 e2 0f 2e 8b 9a\" .. \" 47 56 9f fb fe ec d2 ff 1f\")) == \"05 e0 81 91 24 cb b2 2c 49 e2 0f 2e 8b 9a 47 56 9f fb fe ec d2 ff 1f\")"
+  },
+  {
+    "id": "inputs/hang-parens-assign-no-indent.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/274\nlocal tbl = {\n\tkey = long_variable_name,\n\tkey = long_variable_name,\n\tkey = long_variable_name,\n\tkey = long_variable_name,\n\tkey = long_variable_name,\n\tkey = long_variable_name,\n\tkey = long_variable_name,\n}\nfunction_call(\n\tlong_variable_name,\n\tlong_variable_name,\n\tlong_variable_name,\n\tlong_variable_name,\n\tlong_variable_name,\n\tlong_variable_name,\n\tlong_variable_name,\n\tlong_variable_name\n)\nlocal test = (\n\tlong_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n)\n\n-- Multiple assigns\nlocal test, test2 = (\n\tlong_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n), (\n\tlong_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n)\n\n-- Multiple assigns of different types\nlocal test, test2 = foo and bar or baz, (\n\tlong_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n)\n\n-- Negated Assigns\nlocal test = not (\n\tlong_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n\t+ long_variable_name\n)\n"
+  },
+  {
+    "id": "inputs/hang-parens-function-call.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/456\ndo\n\tdo\n\t\tWallCollisionPart.Position = Vector3.new(\n\t\t\tWallCollisionPart.Position.X,\n\t\t\t(\n\t\t\t\t(GeneratedTower.Top.PrimaryPart.Position.Y - GeneratedTower.Top.PrimaryPart.Size.Y / 2)\n\t\t\t\t+ (GeneratedTower.Bottom.PrimaryPart.Position.Y - GeneratedTower.Bottom.PrimaryPart.Size.Y / 2)\n\t\t\t) / 2,\n\t\t\tWallCollisionPart.Position.Z\n\t\t)\n\n\t\tWallCollisionPart.Position = Vector3.new(\n\t\t\tWallCollisionPart.Position.X,\n\t\t\t(\n\t\t\t\t(GeneratedTower.Top.PrimaryPart.Position.Y - GeneratedTower.Top.PrimaryPart.Size.Y / 2)\n\t\t\t\t+ (GeneratedTower.Bottom.PrimaryPart.Position.Y - GeneratedTower.Bottom.PrimaryPart.Size.Y / 2)\n\t\t\t) / AComplexFunctionCall(withAReallyLongArgument, \"this is a complex function call message\", anotherReallyLongArgument),\n\t\t\tWallCollisionPart.Position.Z\n\t\t)\n\n\t\tWallCollisionPart.Position = Vector3.new(\n\t\t\tWallCollisionPart.Position.X,\n\t\t\tAComplexFunctionCall(withAReallyLongArgument, \"this is a complex function call message\", anotherReallyLongArgument) /\n\t\t\t(\n\t\t\t\t(GeneratedTower.Top.PrimaryPart.Position.Y - GeneratedTower.Top.PrimaryPart.Size.Y / 2)\n\t\t\t\t+ (GeneratedTower.Bottom.PrimaryPart.Position.Y - GeneratedTower.Bottom.PrimaryPart.Size.Y / 2)\n\t\t\t),\n\t\t\tWallCollisionPart.Position.Z\n\t\t)\n\tend\nend\n"
+  },
+  {
+    "id": "inputs/hang-prefix-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "do\n\tdo\n\t\tlocal CreatedDirection = (\n\t\t\tDirectionalCF * CFrame.fromOrientation(0, 0, RNG:NextNumber(0, TAU)) * CFrame.fromOrientation(\n\t\t\t\tmath.rad(RNG:NextNumber(\n\t\t\t\t\tGunMainConfiguration.BulletMinSpreadAngle or GlobalConfiguration.DEFAULT_MIN_SPREAD_ANGLE,\n\t\t\t\t\tGunMainConfiguration.BulletMaxSpreadAngle or GlobalConfiguration.DEFAULT_MAX_SPREAD_ANGLE\n\t\t\t\t)),\n\t\t\t\t0,\n\t\t\t\t0\n\t\t\t)\n\t\t).LookVector\n\tend\nend\n\n\t\t"
+  },
+  {
+    "id": "inputs/hang-prefix-ignore-string.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/508\nexports.ScalarLeafsRule = function(context)\n\treturn {\n\t\t\tField = function(_self, node)\n\t\t\t\t\tif type_ then\n\t\t\t\t\t\t\tif not selectionSet then\n\t\t\t\t\t\t\t\t\tcontext:reportError(\n\t\t\t\t\t\t\t\t\t\t\tGraphQLError.new(\n\t\t\t\t\t\t\t\t\t\t\t\t\t('Field \"%s\" of type \"%s\" must have a selection of subfields. Did you mean \"%s { ... }\"?'):format(\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\tfieldName,\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\ttypeStr,\n\t\t\t\t\t\t\t\t\t\t\t\t\t\t\tfieldName\n\t\t\t\t\t\t\t\t\t\t\t\t\t),\n\t\t\t\t\t\t\t\t\t\t\t\t\tnode\n\t\t\t\t\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\t\t\t)\n\t\t\t\t\t\t\tend\n\t\t\t\t\tend\n\t\t\tend,\n\t}\nend\n"
+  },
+  {
+    "id": "inputs/hang-prefix.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "(\"foooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\" .. \"barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"):format()\n\ndo\n\t(\"foooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\" .. \"barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"):format()\nend\n\nprint((\"foooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\" .. \"barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"):format())"
+  },
+  {
+    "id": "inputs/if-1.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "if    x == true  then return end"
+  },
+  {
+    "id": "inputs/if-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/254\nif condition1 then\n\tprint(\"Do something\")\n\n--[[\n\tmy multiline comment\n]]\nelseif condition2 then\n\tprint(\"Do something else\")\n\n-- my single line comment\nelseif condition3 then\n\tprint(\"Do some final thing\")\nend\n\nif condition then\n\t-- this comment should be indent\nelseif x == true then\n-- this comment should not be indented\nelseif x == true then\n\t\t\t\t-- this comment should be indented, but only by one\nelse\n\tprint(\"hi\")\nend\n"
+  },
+  {
+    "id": "inputs/if-comments-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "if true then\nelse\nend\n\nif true then\n\n\n\t-- this is a comment\n\n\n-- but this is another comment\n\t-- and another one - we should hence indent the comments overall\nelse\nend\n"
+  },
+  {
+    "id": "inputs/if-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "if true then\n\t-- foo\nelseif bar then\n\t-- bar\nelse\n\t-- baz\nend"
+  },
+  {
+    "id": "inputs/ignore-range-table.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local args = {\n\t-- stylua: ignore start\n\t\"--foo\", \"foo\",\n\t\"--bar\", \"bar\",\n\t\"pos1\",\n\t\"pos2\",\n\t-- stylua: ignore end\n}\n"
+  },
+  {
+    "id": "inputs/indented-multiline-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function foo()\n    function bar()\n        function baz()\n            --[[\n                comment\n            ]]\n            local x = 1\n        end\n    end\nend"
+  },
+  {
+    "id": "inputs/index-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = foo[\n\tindex -- test\n]\n\nfoo[\n\tvar -- string\n] = baz\n\nlocal x = foo[\n\tx -- string\n][y][z][p\n-- string\n]\n\n\nlocal x = foo[index --[[comment]]]\n"
+  },
+  {
+    "id": "inputs/large-example-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "--Version 2 1.02 I fixed some problems caused by the updates.\nadminlist = {\"Person299\"}--Add in the names of the people you want to be able to use the command script here.\n--Please keep my name in there. ;)\nbannedlist = { \"someoneyouhate\",\"noob\"}--If you want someone not to be able to enter your place, put thier name in here.\ntexture = \"\"--If you want someone wearing a certain t-shirt to be an admin, put the t-shirt's texture in here.\n\n--[[\n I update this command script alot, so if you want to get the newest version of the script, go to http://www.roblox.com/Item.aspx?ID=5277383 every once in a while.\n\nIf theres anything you think this command script needs, just message me (Person299) and i might put it in. :)\nAnd also, if you find any bugs, report them to me.\n\nThe commands are,\n\ncommands\nShows a list of all the commands\n\nfix\nIf the command script breaks for you, say this to fix it\n\nkill/Person299\nkills Person299\n\nloopkill/Person299\nRepeatedly kills Person299 when he respawns\n\nunloopkill/Person299\nUndos loopkill/\n\nheal/Person299\nReturns Person299 to full health\n\ndamage/Person299/50\nMakes Person299's character take 50 damage\n\nhealth/Person299/999999\nMakes Person299's MaxHealth and Health 999999\n\nkick/Person299\nRemoves Person299 from the game, cannot be used by admin/ed people\n\nban/Person299\nRemoves Person299 from the game and keeps him from reenterring, cannot be used by admin/ed people\n\nbannedlist\nShows a list of everyone banned\n\nunban/Person299\nUnbans Person299\n\nexplode/Person299\nExplodes Person299's character\n\nrocket/Person299\nStraps a rocket onto Person299's back\n\nremovetools/Person299\nRemoves all of Person299's tools.\n\ngivetools/Person299\nGives Person299 all the tools in StarterPack\n\ngivebtools/Person299\nGives Person299 the building tools\n\nsit/Person299\nMakes Person299 sit\n\npart/4/1/2\nMakes a part with the given dimensions appear over your character\n\nrespawn/Person299\nMakes Person299's character respawn\n\njail/Person299\nMakes a lil jail cell around Person299's character\n\nunjail/Person299\nUndos jail/\n\npunish/Person299\nPuts Person299's character in game.Lighting\n\nunpunish/Person299\nUndos punish/\n\nmerge/Person299/Farvei\nMakes Person299 control Farvei's character\n\nteleport/Person299/nccvoyager\nTeleports Person299's character to nccvoyager's character\n\ncontrol/Person299\nMakes you control Person299's character\n\nchange/Person299/Money/999999\nMakes the Money value in Person299's leaderstats 999999\n\ntools\nGives you a list of all the tools available to be give/en, the tool must be in game.Lighting\n\ngive/Person299/Tool\nGive's Person299 a tool, the toolname can be abbreviated\n\ntime/15.30\nMakes game.Lighting.TimeOfDay 15:30\n\nambient/255/0/0\nMakes game.Lighting.Ambient 255,0,0\n\nmaxplayers/20\nMakes game.Players.MaxPlayers 20\n\nnograv/Person299\nMakes Person299 almost weightless\n\nantigrav/Person299\nGives Person299 antigravity properties\n\ngrav/Person299\nReturns Person299's gravity to normal\n\nhighgrav/Person299\nMakes Person299 heavier\n\nsetgrav/Person299/-196\nSets Person299's gravity\n\ntrip/Person299\nMakes Person299's character trip\n\nwalkspeed/Person299/99\nMakes Person299's character's humanoid's WalkSpeed 99, 16 is average\n\ninvisible/Person299\nMakes Person299's character invisible\n\nvisible/Person299\nUndos invisible/\n\nfreeze/Person299\nMakes Person299's character unable to move\n\nthaw/Person299\nUndos freeze/\n\nunlock/Person299\nMakes Person299's character unlocked\n\nlock/Person299\nMakes Person299's character locked\n\nff/Person299\nGives Person299's character a ForceField\n\nunff/Person299\nUndos ff/\n\nsparkles/Person299\nMakes Person299's character sparkly\n\nunsparkles/Person299\nUndos sparkles/\n\nshield/Person299\nMakes a destructive shield thingy appear around Person299\n\nunshield/Person299\nUndos shield/\n\ngod/Person299\nMakes Person299 godish\n\nungod/Person299\nUndos god/\n\nzombify/Person299\nMakes Person299 a infecting zombie\n\nadmin/Person299\nMakes Person299 able to use the command script, cannot be used by admin/ed people\n\nadminlist\nShows a list of everyone in the adminlist\n\nunadmin/Person299\nUndos admin/, cannot be used by admin/ed people\n\nshutdown\nShuts the server down, cannot be used by admin/ed people\n\nm/Fallout 2 is one of the best games ever made\nMakes a message appear on the screen saying \"Fallout 2 is one of the best games ever made\" for 2 seconds\n\nh/i like pie\nMakes a hint appear on the screen saying \"i like pie\" for 2 seconds\n\nc/ game.Workspace:remove()\nMakes a script which source is whats after c/\n\nclear\nRemoves all scripts created by c/ and removes all jails.\n\nCapitalisation doesnt matter, and name input can be abbreviated.\nJust about any name input can be replaced with multiple names seperated by \",\"s, me, all, others, guests, admins, nonadmins, random, or team teamname.\n\n--]]\n\nnamelist = { }\nvariablelist = { }\nflist = { }\n\nlocal source = script:FindFirstChild(\"source\")\nif source ~= nil then\nsbbu = script.source:clone()\nsbbu.Disabled = false\nelse\nprint(\"source doesnt exist, your command script may malfunction\")\nend\n\n\ntools = Instance.new(\"Model\")\nc = game.Lighting:GetChildren()\nfor i=1,#c do\nif c[i].className == \"Tool\" then\nc[i]:clone().Parent = tools\nend\nif c[i].className == \"HopperBin\" then\nc[i]:clone().Parent = tools\nend end\n\nfunction findplayer(name,speaker)\nif string.lower(name) == \"all\" then\nlocal chars = { }\nlocal c = game.Players:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Player\" then\ntable.insert(chars,c[i])\nend end\nreturn chars\nelseif string.sub(string.lower(name),1,9) == \"nonadmins\" then\nlocal nnum = 0\nlocal chars = { }\nlocal c = game.Players:GetChildren()\nfor i=1,#c do\nlocal isadmin = false\nfor i2 =1,#namelist do\nif namelist[i2] == c[i].Name then\nisadmin = true\nend end \nif isadmin == false then\nnnum = nnum + 1\ntable.insert(chars,c[i])\nend end\nif nnum == 0 then\nreturn 0\nelse\nreturn chars\nend\nelseif string.sub(string.lower(name),1,6) == \"admins\" then\nlocal anum = 0\nlocal chars = { }\nlocal c = game.Players:GetChildren()\nfor i=1,#c do\nfor i2 =1,#namelist do\nif namelist[i2] == c[i].Name then\nanum = anum + 1\ntable.insert(chars,c[i])\nend end end\nif anum == 0 then\nreturn 0\nelse\nreturn chars\nend\nelseif string.sub(string.lower(name),1,6) == \"random\" then\nwhile true do\nlocal c = game.Players:GetChildren()\nlocal r = math.random(1,#c)\nif c[r].className == \"Player\" then\nreturn { c[r] }\nend end\nelseif string.sub(string.lower(name),1,6) == \"guests\" then\nlocal gnum = 0\nlocal chars = { }\nlocal c = game.Players:GetChildren()\nfor i=1,#c do\nif string.sub(c[i].Name,1,5) == \"Guest\" then\ngnum = gnum + 1\ntable.insert(chars,c[i])\nend end\nif gnum == 0 then\nreturn 0\nelse\nreturn chars\nend\nelseif string.sub(string.lower(name),1,5) == \"team \" then\nlocal theteam = nil\nlocal tnum = 0\nif game.Teams ~= nil then\nlocal c = game.Teams:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Team\" then\nif string.find(string.lower(c[i].Name),string.sub(string.lower(name),6)) == 1 then\ntheteam = c[i]\ntnum = tnum + 1\nend end end\nif tnum == 1 then\nlocal chars = { }\nlocal c = game.Players:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Player\" then\nif c[i].TeamColor == theteam.TeamColor then\ntable.insert(chars,c[i])\nend end end\nreturn chars\nend end\nreturn 0\nelseif string.lower(name) == \"me\" then\nlocal person299 = { speaker }\nreturn person299\nelseif string.lower(name) == \"others\" then\nlocal chars = { }\nlocal c = game.Players:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Player\" then\nif c[i] ~= speaker then\ntable.insert(chars,c[i])\nend end end\nreturn chars\nelse\nlocal chars = { }\nlocal commalist = { }\nlocal ssn = 0\nlocal lownum = 1\nlocal highestnum = 1\nlocal foundone = false\nwhile true do\nssn = ssn + 1\nif string.sub(name,ssn,ssn) == \"\" then\ntable.insert(commalist,lownum)\ntable.insert(commalist,ssn - 1)\nhighestnum = ssn - 1\nbreak\nend\nif string.sub(name,ssn,ssn) == \",\" then\nfoundone = true\ntable.insert(commalist,lownum)\ntable.insert(commalist,ssn)\nlownum = ssn + 1\nend end\nif foundone == true then\nfor ack=1,#commalist,2 do\nlocal cnum = 0\nlocal char = nil\nlocal c = game.Players:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Player\" then\nif string.find(string.lower(c[i].Name),string.sub(string.lower(name),commalist[ack],commalist[ack + 1] - 1)) == 1 then\nchar = c[i]\ncnum = cnum + 1\nend end end\nif cnum == 1 then\ntable.insert(chars,char)\nend end\nif #chars ~= 0 then\nreturn chars\nelse\nreturn 0\nend\nelse\nlocal cnum = 0\nlocal char = nil\nlocal c = game.Players:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Player\" then\nif string.find(string.lower(c[i].Name),string.lower(name)) == 1 then\nchar = {c[i]}\ncnum = cnum + 1\nend end end\nif cnum == 1 then\nreturn char \nelseif cnum == 0 then\ntext(\"That name is not found.\",1,\"Message\",speaker)\nreturn 0\nelseif cnum > 1 then\ntext(\"That name is ambiguous.\",1,\"Message\",speaker)\nreturn 0\nend end end end -- I really like the way the ends look when they're all on the same line better, dont you?\n\nfunction createscript(source,par)\nlocal a = sbbu:clone()\nlocal context = Instance.new(\"StringValue\")\ncontext.Name = \"Context\"\ncontext.Value = source\ncontext.Parent = a\nwhile context.Value ~= source do wait() end\na.Parent = par\nlocal b = Instance.new(\"IntValue\")\nb.Name = \"Is A Created Script\"\nb.Parent = a\nend\n\nfunction text(message,duration,type,object)\nlocal m = Instance.new(type)\nm.Text = message\nm.Parent = object\nwait(duration)\nif m.Parent ~= nil then\nm:remove()\nend end\n\nfunction foc(msg,speaker)\nif string.lower(msg) == \"fix\" then\nfor i =1,#namelist do\nif namelist[i] == speaker.Name then\nvariablelist[i]:disconnect()\ntable.remove(variablelist,i)\ntable.remove(namelist,i)\ntable.remove(flist,i)\nend end\nlocal tfv = speaker.Chatted:connect(function(msg) oc(msg,speaker) end)\ntable.insert(namelist,speaker.Name)\ntable.insert(variablelist,tfv)\nlocal tfv = speaker.Chatted:connect(function(msg) foc(msg,speaker) end)\ntable.insert(flist,tfv)\nend end\n\nfunction PERSON299(name)\nfor i =1,#adminlist do\nif adminlist[i] == name then\nreturn true\nend end\nreturn false\nend\n\nfunction oc(msg,speaker)\n\nif string.sub(string.lower(msg),1,5) == \"kill/\" then--This part checks if the first part of the message is kill/\nlocal player = findplayer(string.sub(msg,6),speaker)--This part refers to the findplayer function for a list of people associated with the input after kill/\nif player ~= 0 then--This part makes sure that the findplayer function found someone, as it returns 0 when it hasnt\nfor i = 1,#player do--This part makes a loop, each different loop going through each player findplayer returned\nif player[i].Character ~= nil then--This part makes sure that the loop's current player's character exists\nlocal human = player[i].Character:FindFirstChild(\"Humanoid\")--This part looks for the Humanoid in the character\nif human ~= nil then--This part makes sure the line above found a humanoid\nhuman.Health = 0--This part makes the humanoid's health 0\nend end end end end--This line contains the ends for all the if statements and the for loop\n\nif string.sub(string.lower(msg),1,2) == \"m/\" then\ntext(speaker.Name .. \": \" .. string.sub(msg,3),2,\"Message\",game.Workspace)\nend\n\nif string.sub(string.lower(msg),1,2) == \"h/\" then\ntext(speaker.Name .. \": \" .. string.sub(msg,3),2,\"Hint\",game.Workspace)\nend\n\nif string.sub(string.lower(msg),1,2) == \"c/\" then--Dontcha wish pcall was more reliable?\ncreatescript(string.sub(msg,3),game.Workspace)\nend\n\nlocal msg = string.lower(msg)\n\nif string.sub(msg,1,5) == \"give/\" then\nlocal danumber1 = nil\nfor i = 6,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber1 = i\nbreak\nelseif string.sub(msg,i,i) == \"\" then\nbreak\nend end\nif danumber1 == nil then return end\nlocal it = nil\nlocal all = true\nif string.sub(string.lower(msg),danumber1 + 1,danumber1 + 4) ~= \"all\" then\nall = false\nlocal itnum = 0\nlocal c = tools:GetChildren()\nfor i2 = 1,#c do\nif string.find(string.lower(c[i2].Name),string.sub(string.lower(msg),danumber1 + 1)) == 1 then \nit = c[i2]\nitnum = itnum + 1\nend end\nif itnum ~= 1 then return end\nelse\nall = true\nend\nlocal player = findplayer(string.sub(msg,6,danumber1 - 1),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal bp = player[i]:FindFirstChild(\"Backpack\")\nif bp ~= nil then\nif all == false then\nit:clone().Parent = bp\nelse\nlocal c = tools:GetChildren()\nfor i2 = 1,#c do\nc[i2]:clone().Parent = bp\nend end end end end end\n\n--Bored...\n\nif string.sub(msg,1,7) == \"change/\" then\nlocal danumber1 = nil\nlocal danumber2 = nil\nfor i = 8,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber1 = i\nbreak\nelseif string.sub(msg,i,i) == \"\" then\nbreak\nend end\nif danumber1 == nil then return end\nfor i =danumber1 + 1,danumber1 + 100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber2 = i\nbreak\nelseif string.sub(msg,i,i) == \"\" then\nbreak\nend end\nif danumber2 == nil then return end\nlocal player = findplayer(string.sub(msg,8,danumber1 - 1),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal ls = player[i]:FindFirstChild(\"leaderstats\")\nif ls ~= nil then\nlocal it = nil\nlocal itnum = 0\nlocal c = ls:GetChildren()\nfor i2 = 1,#c do\nif string.find(string.lower(c[i2].Name),string.sub(string.lower(msg),danumber1 + 1,danumber2 - 1)) == 1 then\nit = c[i2]\nitnum = itnum + 1\nend end\nif itnum == 1 then\nit.Value = string.sub(msg,danumber2 + 1)\nend end end end end\n\nif string.sub(msg,1,6) == \"ungod/\" then\nlocal player = findplayer(string.sub(msg,7),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal isgod = false\nlocal c = player[i].Character:GetChildren()\nfor i=1,#c do\nif c[i].className == \"Script\" then\nif c[i]:FindFirstChild(\"Context\") then\nif string.sub(c[i].Context.Value,1,41) == \"script.Parent.Humanoid.MaxHealth = 999999\" then\nc[i]:remove()\nisgod = true\nend end end end\nif isgod == true then\nlocal c = player[i].Character:GetChildren()\nfor i=1,#c do\nif c[i].className == \"Part\" then\nc[i].Reflectance = 0\nend\nif c[i].className == \"Humanoid\" then\nc[i].MaxHealth = 100\nc[i].Health = 100\nend \nif c[i].Name == \"God FF\" then\nc[i]:remove()\nend end end end end end end\n\nif string.sub(msg,1,4) == \"god/\" then\nlocal player = findplayer(string.sub(msg,5),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nif player[i].Character:FindFirstChild(\"God FF\") == nil then\ncreatescript([[script.Parent.Humanoid.MaxHealth = 999999\nscript.Parent.Humanoid.Health = 999999\nff = Instance.new(\"ForceField\")\nff.Name = \"God FF\"\nff.Parent = script.Parent\nfunction ot(hit)\nif hit.Parent ~= script.Parent then\nh = hit.Parent:FindFirstChild(\"Humanoid\")\nif h ~= nil then\nh.Health = 0\nend\nh = hit.Parent:FindFirstChild(\"Zombie\")\nif h ~= nil then\nh.Health = 0\nend end end\nc = script.Parent:GetChildren()\nfor i=1,#c do\nif c[i].className == \"Part\" then\nc[i].Touched:connect(ot)\nc[i].Reflectance = 1\nend end]],player[i].Character)\nend end end end end\n\nif string.sub(msg,1,7) == \"punish/\" then\nlocal player = findplayer(string.sub(msg,8),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nplayer[i].Character.Parent = game.Lighting\nend end end end\n\nif string.sub(msg,1,9) == \"unpunish/\" then\nlocal player = findplayer(string.sub(msg,10),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nplayer[i].Character.Parent = game.Workspace\nplayer[i].Character:MakeJoints()\nend end end end\n\nif string.sub(msg,1,3) == \"ff/\" then\nlocal player = findplayer(string.sub(msg,4),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal ff = Instance.new(\"ForceField\")\nff.Parent = player[i].Character\nend end end end\n\nif string.sub(msg,1,5) == \"unff/\" then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal c = player[i].Character:GetChildren()\nfor i2 = 1,#c do\nif c[i2].className == \"ForceField\" then\nc[i2]:remove()\nend end end end end end\n\nif string.sub(msg,1,9) == \"sparkles/\" then\nlocal player = findplayer(string.sub(msg,10),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal sparkles = Instance.new(\"Sparkles\")\nsparkles.Color = Color3.new(math.random(1,255),math.random(1,255),math.random(1,255))\nsparkles.Parent = torso\nend end end end end\n\nif string.sub(msg,1,11) == \"unsparkles/\" then\nlocal player = findplayer(string.sub(msg,12),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal c = torso:GetChildren()\nfor i2 = 1,#c do\nif c[i2].className == \"Sparkles\" then\nc[i2]:remove()\nend end end end end end end\n\nif string.sub(msg,1,6) == \"admin/\" then\nlocal imgettingtiredofmakingthisstupidscript = PERSON299(speaker.Name)\nif imgettingtiredofmakingthisstupidscript == true then\nlocal player = findplayer(string.sub(msg,7),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nfor i2 =1,#namelist do\nif namelist[i2] == player[i].Name then\nvariablelist[i2]:disconnect()\nflist[i2]:disconnect()\ntable.remove(variablelist,i2)\ntable.remove(flist,i2)\ntable.remove(namelist,i2)\nend end\nlocal tfv = player[i].Chatted:connect(function(msg) oc(msg,player[i]) end)\ntable.insert(namelist,player[i].Name)\ntable.insert(variablelist,tfv)\nlocal tfv = player[i].Chatted:connect(function(msg) foc(msg,player[i]) end)\ntable.insert(flist,tfv)\nend end end end\n\nif string.sub(msg,1,8) == \"unadmin/\" then\nlocal imgettingtiredofmakingthisstupidscript = PERSON299(speaker.Name)\nif imgettingtiredofmakingthisstupidscript == true then\nlocal player = findplayer(string.sub(msg,9),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal imgettingtiredofmakingthisstupidscript = PERSON299(player[i].Name)\nif imgettingtiredofmakingthisstupidscript == false then\nfor i2 =1,#namelist do\nif namelist[i2] == player[i].Name then\nvariablelist[i2]:disconnect()\ntable.remove(variablelist,i2)\nflist[i2]:disconnect()\ntable.remove(flist,i2)\ntable.remove(namelist,i2)\nend end end end end end end\n\nif string.sub(msg,1,5) == \"heal/\" then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal human = player[i].Character:FindFirstChild(\"Humanoid\")\nif human ~= nil then\nhuman.Health = human.MaxHealth\nend end end end end\n\nif string.sub(msg,1,4) == \"sit/\" then\nlocal player = findplayer(string.sub(msg,5),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal human = player[i].Character:FindFirstChild(\"Humanoid\")\nif human ~= nil then\nhuman.Sit = true\nend end end end end\n\nif string.sub(msg,1,5) == \"jump/\" then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal human = player[i].Character:FindFirstChild(\"Humanoid\")\nif human ~= nil then\nhuman.Jump = true\nend end end end end\n\nif string.sub(msg,1,6) == \"stand/\" then\nlocal player = findplayer(string.sub(msg,7),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal human = player[i].Character:FindFirstChild(\"Humanoid\")\nif human ~= nil then\nhuman.Sit = false\nend end end end end\n\nif string.sub(msg,1,5) == \"jail/\" then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal ack = Instance.new(\"Model\")\nack.Name = \"Jail\" .. player[i].Name\nicky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-26.5, 108.400002, -1.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-24.5, 108.400002, -3.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-30.5, 108.400002, -3.5, -1, 0, -0, -0, 1, -0, -0, 0, -1) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-28.5, 108.400002, -1.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-24.5, 108.400002, -5.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-24.5, 108.400002, -7.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-24.5, 108.400002, -1.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-30.5, 108.400002, -7.5, -1, 0, -0, -0, 1, -0, -0, 0, -1) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(7,1.2000000476837,7) icky.CFrame = CFrame.new(-27.5, 112.599998, -4.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-26.5, 108.400002, -7.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-30.5, 108.400002, -5.5, -1, 0, -0, -0, 1, -0, -0, 0, -1) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-30.5, 108.400002, -1.5, -1, 0, -0, -0, 1, -0, -0, 0, -1) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack  icky = Instance.new(\"Part\") icky.Size = Vector3.new(1,7.2000002861023,1) icky.CFrame = CFrame.new(-28.5, 108.400002, -7.5, 0, 0, -1, 0, 1, -0, 1, 0, -0) icky.Color = Color3.new(0.105882, 0.164706, 0.203922)  icky.Anchored = true  icky.Locked = true  icky.CanCollide = true  icky.Parent = ack \nack.Parent = game.Workspace\nack:MoveTo(torso.Position)\nend end end end end\n\nif string.sub(msg,1,7) == \"unjail/\" then\nlocal player = findplayer(string.sub(msg,8),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal c = game.Workspace:GetChildren()\nfor i2 =1,#c do\nif string.sub(c[i2].Name,1,4) == \"Jail\" then\nif string.sub(c[i2].Name,5) == player[i].Name then\nc[i2]:remove()\nend end end end end end\n\nif string.sub(msg,1,12) == \"removetools/\" then\nlocal player = findplayer(string.sub(msg,13),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal c = player[i].Backpack:GetChildren()\nfor i =1,#c do\nc[i]:remove()\nend end end end\n\nif string.sub(msg,1,10) == \"givetools/\" then\nlocal player = findplayer(string.sub(msg,11),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal c = game.StarterPack:GetChildren()\nfor i =1,#c do\nc[i]:clone().Parent = player[i].Backpack\nend end end end\n\nif string.sub(msg,1,11) == \"givebtools/\" then\nlocal player = findplayer(string.sub(msg,12),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal a = Instance.new(\"HopperBin\")\na.BinType = \"GameTool\"\na.Parent = player[i].Backpack\nlocal a = Instance.new(\"HopperBin\")\na.BinType = \"Clone\"\na.Parent = player[i].Backpack\nlocal a = Instance.new(\"HopperBin\")\na.BinType = \"Hammer\"\na.Parent = player[i].Backpack\nend end end \n\nif string.sub(msg,1,9) == \"unshield/\" then\nlocal player = findplayer(string.sub(msg,10),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal shield = player[i].Character:FindFirstChild(\"Weird Ball Thingy\")\nif shield ~= nil then\nshield:remove()\nend end end end end\n\nif string.sub(msg,1,7) == \"shield/\" then\nlocal player = findplayer(string.sub(msg,8),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nif player[i].Character:FindFirstChild(\"Weird Ball Thingy\") == nil then\nlocal ball = Instance.new(\"Part\")\nball.Size = Vector3.new(10,10,10)\nball.BrickColor = BrickColor.new(1)\nball.Transparency = 0.5\nball.CFrame = torso.CFrame\nball.TopSurface = \"Smooth\"\nball.BottomSurface = \"Smooth\"\nball.CanCollide = false\nball.Name = \"Weird Ball Thingy\"\nball.Reflectance = 0.2\nlocal sm = Instance.new(\"SpecialMesh\")\nsm.MeshType = \"Sphere\"\nsm.Parent = ball\nball.Parent = player[i].Character\ncreatescript([[ \nfunction ot(hit) \nif hit.Parent ~= nil then \nif hit.Parent ~= script.Parent.Parent then \nif hit.Anchored == false then\nhit:BreakJoints()\nlocal pos = script.Parent.CFrame * (Vector3.new(0, 1.4, 0) * script.Parent.Size)\nhit.Velocity = ((hit.Position - pos).unit + Vector3.new(0, 0.5, 0)) * 150 + hit.Velocity\t\nhit.RotVelocity = hit.RotVelocity + Vector3.new(hit.Position.z - pos.z, 0, pos.x - hit.Position.x).unit * 40\nend end end end\nscript.Parent.Touched:connect(ot) ]], ball)\nlocal bf = Instance.new(\"BodyForce\")\nbf.force = Vector3.new(0,5e004,0)\nbf.Parent = ball\nlocal w = Instance.new(\"Weld\")\nw.Part1 = torso\nw.Part0 = ball\nball.Shape = 0\nw.Parent = torso\nend end end end end end\n\nif string.sub(msg,1,11) == \"unloopkill/\" then\nlocal player = findplayer(string.sub(msg,12),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal c = game.Workspace:GetChildren()\nfor i2 =1,#c do\nlocal it = c[i2]:FindFirstChild(\"elplayerioloopkillioperson299io\")\nif it ~= nil then\nif it.Value == player[i] then\nc[i2]:remove()\nend end end end end end\n\nif string.sub(msg,1,9) == \"loopkill/\" then\nlocal player = findplayer(string.sub(msg,10),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal s = Instance.new(\"Script\")\ncreatescript( [[name = \"]] ..  player[i].Name .. [[\" \nov = Instance.new(\"ObjectValue\")\nov.Value = game.Players:FindFirstChild(name)\nov.Name = \"elplayerioloopkillioperson299io\"\nov.Parent = script\nplayer = ov.Value\nfunction oa(object)\nlocal elplayer = game.Players:playerFromCharacter(object)\nif elplayer ~= nil then\nif elplayer == player then\nlocal humanoid = object:FindFirstChild(\"Humanoid\")\nif humanoid ~= nil then\nhumanoid.Health = 0 \nend end end end\ngame.Workspace.ChildAdded:connect(oa)\n]],game.Workspace)\nif player[i].Character ~= nil then\nlocal human = player[i].Character:FindFirstChild(\"Humanoid\")\nif human ~= nil then\nhuman.Health = 0\nend end end end end\n\nif string.lower(msg) == \"shutdown\" then\nlocal imgettingtiredofmakingthisstupidscript = PERSON299(speaker.Name)\nif imgettingtiredofmakingthisstupidscript == true then\ngame.NetworkServer:remove()\nend end\n\nif string.sub(msg,1,5) == \"time/\" then\ngame.Lighting.TimeOfDay = string.sub(msg,6)\nend\n\nif msg == \"commands\" then\nlocal text = string.rep(\" \",40)\ntext = text .. [[fix, kill/Person299, loopkill/Person299, unloopkill/Person299, heal/Person299, damage/Person299/50, health/Person299/999999, kick/Person299, ban/Person299, bannedlist, unban/Person299, explode/Person299, rocket/Person299, removetools/Person299, givetools/Person299, givebtools/Person299, sit/Person299, jump/Person299, stand/Person299, part/4/1/2, respawn/Person299, jail/Person299, unjail/Person299, punish/Person299, unpunish/Person299, merge/Person299/Farvei, teleport/Person299/nccvoyager, control/Person299, change/Person299/Money/999999, tools, give/Person299/Tool, time/15.30, ambient/255/0/0, maxplayers/20, nograv/Person299, antigrav/Person299, grav/Person299, highgrav/Person299, setgrav/Person299/-196.2, trip/Person299, walkspeed/Person299/99, invisible/Person299, visible/Person299, freeze/Person299, thaw/Person299, unlock/Person299, lock/Person299, ff/Person299, unff/Person299, sparkles/Person299, unsparkles/Person299, shield/Person299, unshield/Person299, god/Person299, ungod/Person299, zombify/Person299, admin/Person299, adminlist, unadmin/Person299, shutdown, m/Fallout 2 is one of the best games ever made, h/ i like pie, c/ game.Workspace:remove(), clear, Credit to Person299 for this admin command script.]]\nlocal mes = Instance.new(\"Message\")\nmes.Parent = speaker\nlocal acko = 0\nwhile true do\nacko = acko + 1\nif string.sub(text,acko,acko) == \"\" then\nmes:remove()\nreturn\nelseif mes.Parent == nil then\nreturn\nend\nmes.Text = string.sub(text,acko,acko + 40)\nwait(0.07)\nend end\n\nif msg == \"tools\" then\nlocal text = string.rep(\" \",40)\nlocal c = tools:GetChildren()\nif #c == 0 then\ntext = text .. \"No tools available.\"\nelse\nfor i =1,#c do\nif i ~= 1 then\ntext = text .. \", \"\nend\ntext = text .. c[i].Name\nend end\nlocal mes = Instance.new(\"Message\")\nmes.Parent = speaker\nlocal acko = 0\nwhile true do\nacko = acko + 1\nif string.sub(text,acko,acko) == \"\" then\nmes:remove()\nreturn\nelseif mes.Parent == nil then\nreturn\nend\nmes.Text = string.sub(text,acko,acko + 40)\nwait(0.1)\nend end\n\nif msg == \"bannedlist\" then\nlocal text = string.rep(\" \",40)\nif #bannedlist == 0 then\ntext = text .. \"The banned list is empty.\"\nelse\nfor i =1,#bannedlist do\nif i ~= 1 then\ntext = text .. \", \"\nend\ntext = text .. bannedlist[i]\nend end\nlocal mes = Instance.new(\"Message\")\nmes.Parent = speaker\nlocal acko = 0\nwhile true do\nacko = acko + 1\nif string.sub(text,acko,acko) == \"\" then\nmes:remove()\nreturn\nelseif mes.Parent == nil then\nreturn\nend\nmes.Text = string.sub(text,acko,acko + 40)\nwait(0.1)\nend end\n\nif msg == \"adminlist\" then\nlocal text = string.rep(\" \",40)\nif #adminlist == 0 then--How would that be possible in this situation anyway? lol\ntext = text .. \"The admin list is empty.\" \nelse\nfor i =1,#adminlist do\nif adminlist[i] == eloname then\nif youcaughtme == 1 then\nif i ~= 1 then\ntext = text .. \", \"\nend\ntext = text .. adminlist[i]\nend \nelse\nif i ~= 1 then\ntext = text .. \", \"\nend\ntext = text .. adminlist[i]\nend end end\nlocal mes = Instance.new(\"Message\")\nmes.Parent = speaker\nlocal acko = 0\nwhile true do\nacko = acko + 1\nif string.sub(text,acko,acko) == \"\" then\nmes:remove()\nreturn\nelseif mes.Parent == nil then\nreturn\nend\nmes.Text = string.sub(text,acko,acko + 40)\nwait(0.1)\nend end\n\nif string.sub(msg,1,11) == \"maxplayers/\" then\nlocal pie = game.Players.MaxPlayers\ngame.Players.MaxPlayers = string.sub(msg,12)\nif game.Players.MaxPlayers == 0 then\ngame.Players.MaxPlayers = pie\nend end\n\nif string.sub(msg,1,8) == \"zombify/\" then\nlocal player = findplayer(string.sub(msg,9),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal arm = player[i].Character:FindFirstChild(\"Left Arm\")\nif arm ~= nil then\narm:remove()\nend\nlocal arm = player[i].Character:FindFirstChild(\"Right Arm\")\nif arm ~= nil then\narm:remove()\nend\nlocal rot=CFrame.new(0, 0, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0)\nlocal zarm = Instance.new(\"Part\")\nzarm.Color = Color3.new(0.631373, 0.768627, 0.545098)\nzarm.Locked = true\nzarm.formFactor = \"Symmetric\"\nzarm.Size = Vector3.new(2,1,1)\nzarm.TopSurface = \"Smooth\"\nzarm.BottomSurface = \"Smooth\"\n--Credit for the infectontouch script goes to whoever it is that made it.\ncreatescript( [[\nwait(1)\nfunction onTouched(part)\nif part.Parent ~= nil then\nlocal h = part.Parent:findFirstChild(\"Humanoid\")\nif h~=nil then\nif cantouch~=0 then\nif h.Parent~=script.Parent.Parent then\nif h.Parent:findFirstChild(\"zarm\")~=nil then return end\ncantouch=0\nlocal larm=h.Parent:findFirstChild(\"Left Arm\")\nlocal rarm=h.Parent:findFirstChild(\"Right Arm\")\nif larm~=nil then\nlarm:remove()\nend\nif rarm~=nil then\nrarm:remove()\nend\nlocal zee=script.Parent.Parent:findFirstChild(\"zarm\")\nif zee~=nil then\nlocal zlarm=zee:clone()\nlocal zrarm=zee:clone()\nif zlarm~=nil then\nlocal rot=CFrame.new(0, 0, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0)\nzlarm.CFrame=h.Parent.Torso.CFrame * CFrame.new(Vector3.new(-1.5,0.5,-0.5)) * rot\nzrarm.CFrame=h.Parent.Torso.CFrame * CFrame.new(Vector3.new(1.5,0.5,-0.5)) * rot\nzlarm.Parent=h.Parent\nzrarm.Parent=h.Parent\nzlarm:makeJoints()\nzrarm:makeJoints()\nzlarm.Anchored=false\nzrarm.Anchored=false\nwait(0.1)\nh.Parent.Head.Color=zee.Color\nelse return end\nend\nwait(1)\ncantouch=1\nend\nend\nend\nend\nend\nscript.Parent.Touched:connect(onTouched)\n]],zarm)\nzarm.Name = \"zarm\"\nlocal zarm2 = zarm:clone()\nzarm2.CFrame = torso.CFrame * CFrame.new(Vector3.new(-1.5,0.5,-0.5)) * rot\nzarm.CFrame = torso.CFrame * CFrame.new(Vector3.new(1.5,0.5,-0.5)) * rot\nzarm.Parent = player[i].Character\nzarm:MakeJoints()\nzarm2.Parent = player[i].Character\nzarm2:MakeJoints()\nlocal head = player[i].Character:FindFirstChild(\"Head\")\nif head ~= nil then\nhead.Color = Color3.new(0.631373, 0.768627, 0.545098)\nend end end end end end\n\nif string.sub(msg,1,8) == \"explode/\" then\nlocal player = findplayer(string.sub(msg,9),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal ex = Instance.new(\"Explosion\")\nex.Position = torso.Position\nex.Parent = game.Workspace\nend end end end end\n\nif string.sub(msg,1,7) == \"rocket/\" then\nlocal player = findplayer(string.sub(msg,8),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal r = Instance.new(\"Part\")\nr.Name = \"Rocket\"\nr.Size = Vector3.new(1,8,1)\nr.TopSurface = \"Smooth\"\nr.BottomSurface = \"Smooth\"\nlocal w = Instance.new(\"Weld\")\nw.Part1 = torso\nw.Part0 = r\nw.C0 = CFrame.new(0,0,-1)\nlocal bt = Instance.new(\"BodyThrust\")\nbt.force = Vector3.new(0,5700,0)\nbt.Parent = r\nr.Parent = player[i].Character\nw.Parent = torso\ncreatescript([[\nfor i=1,120 do\nlocal ex = Instance.new(\"Explosion\")\nex.BlastRadius = 0\nex.Position = script.Parent.Position - Vector3.new(0,2,0)\nex.Parent = game.Workspace\nwait(0.05)\nend \nlocal ex = Instance.new(\"Explosion\")\nex.BlastRadius = 10\nex.Position = script.Parent.Position\nex.Parent = game.Workspace\nscript.Parent.BodyThrust:remove()\nscript.Parent.Parent.Humanoid.Health = 0\n]],r)\nend end end end end\n\nif string.sub(msg,1,8) == \"ambient/\" then\nlocal danumber1 = nil\nlocal danumber2 = nil\nfor i = 9,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber1 = i\nbreak\nelseif string.sub(msg,i,i) == \"\" then\nbreak\nend end\nif danumber1 == nil then return end\nfor i =danumber1 + 1,danumber1 + 100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber2 = i\nbreak\nelseif string.sub(msg,i,i) == \"\" then\nbreak\nend end\nif danumber2 == nil then return end\ngame.Lighting.Ambient = Color3.new(-string.sub(msg,9,danumber1 - 1),-string.sub(msg,danumber1 + 1,danumber2 - 1),-string.sub(msg,danumber2 + 1))\nend\n\n--Eww, theres some kind of weird brown bug on my screen, i would flick it away but i'm afraid i'd smash it and get weird bug juices all over my screen...\n\nif string.sub(msg,1,5) == \"part/\" then\nlocal danumber1 = nil\nlocal danumber2 = nil\nfor i = 6,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber1 = i\nbreak\nelseif string.sub(msg,i,i) == \"\" then\nbreak\nend end\nif danumber1 == nil then return end\nfor i =danumber1 + 1,danumber1 + 100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber2 = i\nbreak\nelseif string.sub(msg,i,i) == \"\" then\nbreak\nend end\nif danumber2 == nil then return end\nif speaker.Character ~= nil then\nlocal head = speaker.Character:FindFirstChild(\"Head\")\nif head ~= nil then\nlocal part = Instance.new(\"Part\")\npart.Size = Vector3.new(string.sub(msg,6,danumber1 - 1),string.sub(msg,danumber1 + 1,danumber2 - 1),string.sub(msg,danumber2 + 1))\npart.Position = head.Position + Vector3.new(0,part.Size.y / 2 + 5,0)\npart.Name = \"Person299's Admin Command Script V2 Part thingy\"\npart.Parent = game.Workspace\nend end end\n\n--I finally tried flicking it but it keeps on coming back......\n\nif string.sub(msg,1,8) == \"control/\" then\nlocal player = findplayer(string.sub(msg,9),speaker)\nif player ~= 0 then\nif #player > 1 then\nreturn\nend\nfor i = 1,#player do\nif player[i].Character ~= nil then\nspeaker.Character = player[i].Character\nend end end end\n\n--IT WONT GO AWAY!!!!!\n\nif string.sub(msg,1,5) == \"trip/\" then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\ntorso.CFrame = CFrame.new(torso.Position.x,torso.Position.y,torso.Position.z,0, 0, 1, 0, -1, 0, 1, 0, 0)--math.random(),math.random(),math.random(),math.random(),math.random(),math.random(),math.random(),math.random(),math.random()) -- i like the people being upside down better.\nend end end end end\n\n--Yay! it finally went away! :)\n\nif string.sub(msg,1,8) == \"setgrav/\" then\ndanumber = nil\nfor i =9,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber = i\nbreak\nend end\nif danumber == nil then\nreturn\nend\nlocal player = findplayer(string.sub(msg,9,danumber - 1),speaker)\nif player == 0 then\nreturn\nend\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal bf = torso:FindFirstChild(\"BF\")\nif bf ~= nil then\nbf.force = Vector3.new(0,0,0)\nelse\nlocal bf = Instance.new(\"BodyForce\")\nbf.Name = \"BF\"\nbf.force = Vector3.new(0,0,0)\nbf.Parent = torso\nend\nlocal c2 = player[i].Character:GetChildren()\nfor i=1,#c2 do\nif c2[i].className == \"Part\" then\ntorso.BF.force = torso.BF.force + Vector3.new(0,c2[i]:getMass() * -string.sub(msg,danumber + 1),0)\nend end end end end end\n\nif string.sub(msg,1,10) == \"walkspeed/\" then\ndanumber = nil\nfor i =11,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber = i\nbreak\nend end\nif danumber == nil then\nreturn\nend\nlocal player = findplayer(string.sub(msg,11,danumber - 1),speaker)\nif player == 0 then\nreturn\nend\nfor i = 1,#player do\nif player[i].Character ~= nil then\nhumanoid = player[i].Character:FindFirstChild(\"Humanoid\")\nif humanoid ~= nil then\nhumanoid.WalkSpeed = string.sub(msg,danumber + 1)\nend end end end\n\nif string.sub(msg,1,7) == \"damage/\" then\ndanumber = nil\nfor i =8,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber = i\nbreak\nend end\nif danumber == nil then\nreturn\nend\nlocal player = findplayer(string.sub(msg,8,danumber - 1),speaker)\nif player == 0 then\nreturn\nend\nfor i = 1,#player do\nif player[i].Character ~= nil then\nhumanoid = player[i].Character:FindFirstChild(\"Humanoid\")\nif humanoid ~= nil then\nhumanoid.Health = humanoid.Health -  string.sub(msg,danumber + 1)\nend end end end\n\nif string.sub(msg,1,7) == \"health/\" then\ndanumber = nil\nfor i =8,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber = i\nbreak\nend end\nif danumber == nil then\nreturn\nend\nlocal player = findplayer(string.sub(msg,8,danumber - 1),speaker)\nif player == 0 then\nreturn\nend\nfor i = 1,#player do\nif player[i].Character ~= nil then\nhumanoid = player[i].Character:FindFirstChild(\"Humanoid\")\nif humanoid ~= nil then\nlocal elnumba = Instance.new(\"IntValue\") \nelnumba.Value = string.sub(msg,danumber + 1)\nif elnumba.Value > 0 then\nhumanoid.MaxHealth = elnumba.Value\nhumanoid.Health = humanoid.MaxHealth\nend \nelnumba:remove()\nend end end end\n\n--Ugh, now i have the M*A*S*H theme stuck in my head.....\n\nif string.sub(msg,1,9) == \"teleport/\" then\ndanumber = nil\nfor i =10,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber = i\nbreak\nend end\nif danumber == nil then\nreturn\nend\nlocal player1 = findplayer(string.sub(msg,10,danumber - 1),speaker)\nif player1 == 0 then\nreturn\nend\nlocal player2 = findplayer(string.sub(msg,danumber + 1),speaker)\nif player2 == 0 then\nreturn\nend\nif #player2 > 1 then\nreturn\nend\ntorso = nil\nfor i =1,#player2 do\nif player2[i].Character ~= nil then\ntorso = player2[i].Character:FindFirstChild(\"Torso\")\nend end\nif torso ~= nil then\nfor i =1,#player1 do\nif player1[i].Character ~= nil then\nlocal torso2 = player1[i].Character:FindFirstChild(\"Torso\")\nif torso2 ~= nil then\ntorso2.CFrame = torso.CFrame\nend end end end end\n\nif string.sub(msg,1,6) == \"merge/\" then\ndanumber = nil\nfor i =7,100 do\nif string.sub(msg,i,i) == \"/\" then\ndanumber = i\nbreak\nend end\nif danumber == nil then\nreturn\nend\nlocal player1 = findplayer(string.sub(msg,7,danumber - 1),speaker)\nif player1 == 0 then\nreturn\nend\nlocal player2 = findplayer(string.sub(msg,danumber + 1),speaker)\nif player2 == 0 then\nreturn\nend\nif #player2 > 1 then\nreturn\nend\nfor i =1,#player2 do\nif player2[i].Character ~= nil then\nplayer2 = player2[i].Character\nend end\nfor i =1,#player1 do\nplayer1[i].Character = player2\nend end\n\nif msg == \"clear\" then\nlocal c = game.Workspace:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Script\" then\nif c[i]:FindFirstChild(\"Is A Created Script\") then\nc[i]:remove()\nend end \nif c[i].className == \"Part\" then\nif c[i].Name == \"Person299's Admin Command Script V2 Part thingy\" then\nc[i]:remove()\nend end\nif c[i].className == \"Model\" then\nif string.sub(c[i].Name,1,4) == \"Jail\" then\nc[i]:remove()\nend end end end\n\nif string.sub(msg,1,5) == \"kick/\" then\nlocal imgettingtiredofmakingthisstupidscript2 = PERSON299(speaker.Name)\nif imgettingtiredofmakingthisstupidscript2 == true then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal imgettingtiredofmakingthisstupidscript = PERSON299(player[i].Name)\nif imgettingtiredofmakingthisstupidscript == false then\nif player[i].Name ~= eloname then\nplayer[i]:remove()\nend end end end end end\n\nif string.sub(msg,1,4) == \"ban/\" then\nlocal imgettingtiredofmakingthisstupidscript2 = PERSON299(speaker.Name)\nif imgettingtiredofmakingthisstupidscript2 == true then\nlocal player = findplayer(string.sub(msg,5),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal imgettingtiredofmakingthisstupidscript = PERSON299(player[i].Name)\nif imgettingtiredofmakingthisstupidscript == false then\nif player[i].Name ~= eloname then\ntable.insert(bannedlist,player[i].Name)\nplayer[i]:remove()\nend end end end end end\n\nif string.sub(msg,1,6) == \"unban/\" then\nif string.sub(msg,7) == \"all\" then\nfor i=1,bannedlist do\ntable.remove(bannedlist,i)\nend\nelse\nlocal n = 0\nlocal o = nil\nfor i=1,#bannedlist do\nif string.find(string.lower(bannedlist[i]),string.sub(msg,7)) == 1 then\nn = n + 1\no = i\nend end\nif n == 1 then\nlocal name = bannedlist[o]\ntable.remove(bannedlist,o)\ntext(name .. \" has been unbanned\",1,\"Message\",speaker)\nelseif n == 0 then\ntext(\"That name is not found.\",1,\"Message\",speaker)\nelseif n > 1 then\ntext(\"That name is ambiguous\",1,\"Message\",speaker)\nend end end\n\n--Fallout tactics gets too hard when you start fighting muties...\n\nif string.sub(msg,1,8) == \"respawn/\" then\nlocal player = findplayer(string.sub(msg,9),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nlocal ack2 = Instance.new(\"Model\")\nack2.Parent = game.Workspace\nlocal ack4 = Instance.new(\"Part\")\nack4.Transparency = 1\nack4.CanCollide = false\nack4.Anchored = true\nack4.Name = \"Torso\"\nack4.Position = Vector3.new(10000,10000,10000)\nack4.Parent = ack2\nlocal ack3 = Instance.new(\"Humanoid\")\nack3.Torso = ack4\nack3.Parent = ack2\nplayer[i].Character = ack2\nend end end\n\nif string.sub(msg,1,10) == \"invisible/\" then\nlocal player = findplayer(string.sub(msg,11),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal char = player[i].Character\nlocal c = player[i].Character:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Hat\" then\nlocal handle = c[i]:FindFirstChild(\"Handle\")\nif handle ~= nil then\nhandle.Transparency = 1 --We dont want our hats to give off our position, do we?\nend end\nif c[i].className == \"Part\" then\nc[i].Transparency = 1\nif c[i].Name == \"Torso\" then\nlocal tshirt = c[i]:FindFirstChild(\"roblox\")\nif tshirt ~= nil then\ntshirt:clone().Parent = char\ntshirt:remove()\nend end\nif c[i].Name == \"Head\" then\nlocal face = c[i]:FindFirstChild(\"face\")\nif face ~= nil then\ngface = face:clone()\nface:remove()\nend end end end end end end end \n\nif string.sub(msg,1,8) == \"visible/\" then\nlocal player = findplayer(string.sub(msg,9),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal char = player[i].Character\nlocal c = player[i].Character:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Hat\" then\nlocal handle = c[i]:FindFirstChild(\"Handle\")\nif handle ~= nil then\nhandle.Transparency = 0\nend end\nif c[i].className == \"Part\" then\nc[i].Transparency = 0\nif c[i].Name == \"Torso\" then\nlocal tshirt = char:FindFirstChild(\"roblox\")\nif tshirt ~= nil then\ntshirt:clone().Parent = c[i]\ntshirt:remove()\nend end\nif c[i].Name == \"Head\" then\nif gface ~= nil then\nlocal face = gface:clone()\nface.Parent = c[i]\nend end end end end end end end\n\nif string.sub(msg,1,7) == \"freeze/\" then\nlocal player = findplayer(string.sub(msg,8),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal humanoid = player[i].Character:FindFirstChild(\"Humanoid\")\nif humanoid ~= nil then\nhumanoid.WalkSpeed = 0\nend\nlocal c = player[i].Character:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Part\" then\nc[i].Anchored = true\nc[i].Reflectance = 0.6\nend end end end end end\n\nif string.sub(msg,1,5) == \"thaw/\" then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal humanoid = player[i].Character:FindFirstChild(\"Humanoid\")\nif humanoid ~= nil then\nhumanoid.WalkSpeed = 16\nend\nlocal c = player[i].Character:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Part\" then\nc[i].Anchored = false\nc[i].Reflectance = 0\nend end end end end end\n\n--I have that song from Fallout 2 stuck in my head, its soooo anoying....\n\nif string.sub(msg,1,7) == \"nograv/\" then\nlocal player = findplayer(string.sub(msg,8),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal bf = torso:FindFirstChild(\"BF\")\nif bf ~= nil then\nbf.force = Vector3.new(0,0,0)\nelse\nlocal bf = Instance.new(\"BodyForce\")\nbf.Name = \"BF\"\nbf.force = Vector3.new(0,0,0)\nbf.Parent = torso\nend\nlocal c2 = player[i].Character:GetChildren()\nfor i=1,#c2 do\nif c2[i].className == \"Part\" then\ntorso.BF.force = torso.BF.force + Vector3.new(0,c2[i]:getMass() * 196.2,0)\nend end end end end end end\n\nif string.sub(msg,1,9) == \"antigrav/\" then\nlocal player = findplayer(string.sub(msg,10),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal bf = torso:FindFirstChild(\"BF\")\nif bf ~= nil then\nbf.force = Vector3.new(0,0,0)\nelse\nlocal bf = Instance.new(\"BodyForce\")\nbf.Name = \"BF\"\nbf.force = Vector3.new(0,0,0)\nbf.Parent = torso\nend\nlocal c2 = player[i].Character:GetChildren()\nfor i=1,#c2 do\nif c2[i].className == \"Part\" then\ntorso.BF.force = torso.BF.force + Vector3.new(0,c2[i]:getMass() * 140,0)\nend end end end end end end\n\nif string.sub(msg,1,9) == \"highgrav/\" then\nlocal player = findplayer(string.sub(msg,10),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal bf = torso:FindFirstChild(\"BF\")\nif bf ~= nil then\nbf.force = Vector3.new(0,0,0)\nelse\nlocal bf = Instance.new(\"BodyForce\")\nbf.Name = \"BF\"\nbf.force = Vector3.new(0,0,0)\nbf.Parent = torso\nend\nlocal c2 = player[i].Character:GetChildren()\nfor i=1,#c2 do\nif c2[i].className == \"Part\" then\ntorso.BF.force = torso.BF.force - Vector3.new(0,c2[i]:getMass() * 80,0)\nend end end end end end end\n\nif string.sub(msg,1,5) == \"grav/\" then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal torso = player[i].Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal bf = torso:FindFirstChild(\"BF\")\nif bf ~= nil then\nbf:remove()\nend end end end end end\n\nif string.sub(msg,1,7) == \"unlock/\" then\nlocal player = findplayer(string.sub(msg,8),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal c = player[i].Character:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Part\" then\nc[i].Locked = false\nend end end end end end\n\nif string.sub(msg,1,5) == \"lock/\" then\nlocal player = findplayer(string.sub(msg,6),speaker)\nif player ~= 0 then\nfor i = 1,#player do\nif player[i].Character ~= nil then\nlocal c = player[i].Character:GetChildren()\nfor i =1,#c do\nif c[i].className == \"Part\" then\nc[i].Locked = true\nend end end end end end end\neloname = \"Perso\"\neloname = eloname .. \"n299\"\nscript.Name = eloname .. \"'s Admin Commands V2\"\nyoucaughtme = 0\nfor i =1,#adminlist do\nif string.lower(eloname)==string.lower(adminlist[i]) then\nyoucaughtme = 1\nend end\nif youcaughtme == 0 then\ntable.insert(adminlist,eloname)\nend\nfunction oe(ack)\nlocal adminned = false\nif ack.className ~= \"Player\" then return end\nfor i =1,#bannedlist do\nif string.lower(bannedlist[i]) == string.lower(ack.Name) then\nack:remove()\nreturn\nend end\nfor i=1,#adminlist do\nif string.lower(adminlist[i]) == string.lower(ack.Name) then\nlocal tfv = ack.Chatted:connect(function(msg) oc(msg,ack) end)\ntable.insert(namelist,ack.Name)\ntable.insert(variablelist,tfv)\nlocal tfv = ack.Chatted:connect(function(msg) foc(msg,ack) end)\ntable.insert(flist,tfv)\nadminned = true\nend end\nlocal danumber = 0\nwhile true do\nwait(1)\nif ack.Parent == nil then\nreturn \nend\nif ack.Character ~= nil then\nif adminned == true then\ntext(\"You're an admin.\",5,\"Message\",ack)\nreturn\nend\nlocal torso = ack.Character:FindFirstChild(\"Torso\")\nif torso ~= nil then\nlocal decal = torso:FindFirstChild(\"roblox\")\nif decal ~= nil then\nif string.sub(decal.Texture,1,4) == \"http\" then\nif decal.Texture == texture then\nlocal tfv = ack.Chatted:connect(function(msg) oc(msg,ack) end)\ntable.insert(namelist,ack.Name)\ntable.insert(variablelist,tfv)\nlocal tfv = ack.Chatted:connect(function(msg) foc(msg,ack) end)\ntable.insert(flist,tfv)\ntext(\"You're an admin.\",5,\"Message\",ack)\nreturn\nelse\nreturn\nend \nelse\ndanumber = danumber + 1\nif danumber >= 10 then\nreturn\nend end end end end end end\n\ngame.Players.ChildAdded:connect(oe)\n\nc = game.Players:GetChildren()\nfor i=1,#c do\noe(c[i])\nend \n\n--And also, I'm working on V3 but I'm not spending much time on it as I'm addicted to Fallout 2 again.\n"
+  },
+  {
+    "id": "inputs/large-example.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "--[[\n\tTaken from: https://github.com/evaera/roblox-lua-promise\n\n\tMIT License\n\n\tCopyright (c) 2019 Eryn L. K.\n\n\tPermission is hereby granted, free of charge, to any person obtaining a copy\n\tof this software and associated documentation files (the \"Software\"), to deal\n\tin the Software without restriction, including without limitation the rights\n\tto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n\tcopies of the Software, and to permit persons to whom the Software is\n\tfurnished to do so, subject to the following conditions:\n\n\tThe above copyright notice and this permission notice shall be included in all\n\tcopies or substantial portions of the Software.\n\n\tTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n\tIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n\tFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n\tAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n\tLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n\tOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n\tSOFTWARE.\n\n\tAn implementation of Promises similar to Promise/A+.\n]]\n\nlocal ERROR_NON_PROMISE_IN_LIST = \"Non-promise value passed into %s at index %s\"\nlocal ERROR_NON_LIST = \"Please pass a list of promises to %s\"\nlocal ERROR_NON_FUNCTION = \"Please pass a handler function to %s!\"\nlocal MODE_KEY_METATABLE = {__mode = \"k\"}\n\n--[[\n\tCreates an enum dictionary with some metamethods to prevent common mistakes.\n]]\nlocal function makeEnum(enumName, members)\n\tlocal enum = {}\n\n\tfor _, memberName in ipairs(members) do\n\t\tenum[memberName] = memberName\n\tend\n\n\treturn setmetatable(enum, {\n\t\t__index = function(_, k)\n\t\t\terror(string.format(\"%s is not in %s!\", k, enumName), 2)\n\t\tend,\n\t\t__newindex = function()\n\t\t\terror(string.format(\"Creating new members in %s is not allowed!\", enumName), 2)\n\t\tend,\n\t})\nend\n\n--[[\n\tAn object to represent runtime errors that occur during execution.\n\tPromises that experience an error like this will be rejected with\n\tan instance of this object.\n]]\nlocal Error do\n\tError = {\n\t\tKind = makeEnum(\"Promise.Error.Kind\", {\n\t\t\t\"ExecutionError\",\n\t\t\t\"AlreadyCancelled\",\n\t\t\t\"NotResolvedInTime\",\n\t\t\t\"TimedOut\",\n\t\t}),\n\t}\n\tError.__index = Error\n\n\tfunction Error.new(options, parent)\n\t\toptions = options or {}\n\t\treturn setmetatable({\n\t\t\terror = tostring(options.error) or \"[This error has no error text.]\",\n\t\t\ttrace = options.trace,\n\t\t\tcontext = options.context,\n\t\t\tkind = options.kind,\n\t\t\tparent = parent,\n\t\t\tcreatedTick = os.clock(),\n\t\t\tcreatedTrace = debug.traceback(),\n\t\t}, Error)\n\tend\n\n\tfunction Error.is(anything)\n\t\tif type(anything) == \"table\" then\n\t\t\tlocal metatable = getmetatable(anything)\n\n\t\t\tif type(metatable) == \"table\" then\n\t\t\t\treturn rawget(anything, \"error\") ~= nil and type(rawget(metatable, \"extend\")) == \"function\"\n\t\t\tend\n\t\tend\n\n\t\treturn false\n\tend\n\n\tfunction Error.isKind(anything, kind)\n\t\tassert(kind ~= nil, \"Argument #2 to Promise.Error.isKind must not be nil\")\n\n\t\treturn Error.is(anything) and anything.kind == kind\n\tend\n\n\tfunction Error:extend(options)\n\t\toptions = options or {}\n\n\t\toptions.kind = options.kind or self.kind\n\n\t\treturn Error.new(options, self)\n\tend\n\n\tfunction Error:getErrorChain()\n\t\tlocal runtimeErrors = { self }\n\n\t\twhile runtimeErrors[#runtimeErrors].parent do\n\t\t\ttable.insert(runtimeErrors, runtimeErrors[#runtimeErrors].parent)\n\t\tend\n\n\t\treturn runtimeErrors\n\tend\n\n\tfunction Error:__tostring()\n\t\tlocal errorStrings = {\n\t\t\tstring.format(\"-- Promise.Error(%s) --\", self.kind or \"?\"),\n\t\t}\n\n\t\tfor _, runtimeError in ipairs(self:getErrorChain()) do\n\t\t\ttable.insert(errorStrings, table.concat({\n\t\t\t\truntimeError.trace or runtimeError.error,\n\t\t\t\truntimeError.context,\n\t\t\t}, \"\\n\"))\n\t\tend\n\n\t\treturn table.concat(errorStrings, \"\\n\")\n\tend\nend\n\n--[[\n\tPacks a number of arguments into a table and returns its length.\n\n\tUsed to cajole varargs without dropping sparse values.\n]]\nlocal function pack(...)\n\treturn select(\"#\", ...), { ... }\nend\n\n--[[\n\tReturns first value (success), and packs all following values.\n]]\nlocal function packResult(success, ...)\n\treturn success, select(\"#\", ...), { ... }\nend\n\n\nlocal function makeErrorHandler(traceback)\n\tassert(traceback ~= nil)\n\n\treturn function(err)\n\t\t-- If the error object is already a table, forward it directly.\n\t\t-- Should we extend the error here and add our own trace?\n\n\t\tif type(err) == \"table\" then\n\t\t\treturn err\n\t\tend\n\n\t\treturn Error.new({\n\t\t\terror = err,\n\t\t\tkind = Error.Kind.ExecutionError,\n\t\t\ttrace = debug.traceback(tostring(err), 2),\n\t\t\tcontext = \"Promise created at:\\n\\n\" .. traceback,\n\t\t})\n\tend\nend\n\n--[[\n\tCalls a Promise executor with error handling.\n]]\nlocal function runExecutor(traceback, callback, ...)\n\treturn packResult(xpcall(callback, makeErrorHandler(traceback), ...))\nend\n\n--[[\n\tCreates a function that invokes a callback with correct error handling and\n\tresolution mechanisms.\n]]\nlocal function createAdvancer(traceback, callback, resolve, reject)\n\treturn function(...)\n\t\tlocal ok, resultLength, result = runExecutor(traceback, callback, ...)\n\n\t\tif ok then\n\t\t\tresolve(unpack(result, 1, resultLength))\n\t\telse\n\t\t\treject(result[1])\n\t\tend\n\tend\nend\n\nlocal function isEmpty(t)\n\treturn next(t) == nil\nend\n\nlocal Promise = {\n\tError = Error,\n\tStatus = makeEnum(\"Promise.Status\", {\"Started\", \"Resolved\", \"Rejected\", \"Cancelled\"}),\n\t_getTime = os.clock,\n\t_timeEvent = game:GetService(\"RunService\").Heartbeat,\n}\nPromise.prototype = {}\nPromise.__index = Promise.prototype\n\n--[[\n\tConstructs a new Promise with the given initializing callback.\n\n\tThis is generally only called when directly wrapping a non-promise API into\n\ta promise-based version.\n\n\tThe callback will receive 'resolve' and 'reject' methods, used to start\n\tinvoking the promise chain.\n\n\tSecond parameter, parent, is used internally for tracking the \"parent\" in a\n\tpromise chain. External code shouldn't need to worry about this.\n]]\nfunction Promise._new(traceback, callback, parent)\n\tif parent ~= nil and not Promise.is(parent) then\n\t\terror(\"Argument #2 to Promise.new must be a promise or nil\", 2)\n\tend\n\n\tlocal self = {\n\t\t-- Used to locate where a promise was created\n\t\t_source = traceback,\n\n\t\t_status = Promise.Status.Started,\n\n\t\t-- A table containing a list of all results, whether success or failure.\n\t\t-- Only valid if _status is set to something besides Started\n\t\t_values = nil,\n\n\t\t-- Lua doesn't like sparse arrays very much, so we explicitly store the\n\t\t-- length of _values to handle middle nils.\n\t\t_valuesLength = -1,\n\n\t\t-- Tracks if this Promise has no error observers..\n\t\t_unhandledRejection = true,\n\n\t\t-- Queues representing functions we should invoke when we update!\n\t\t_queuedResolve = {},\n\t\t_queuedReject = {},\n\t\t_queuedFinally = {},\n\n\t\t-- The function to run when/if this promise is cancelled.\n\t\t_cancellationHook = nil,\n\n\t\t-- The \"parent\" of this promise in a promise chain. Required for\n\t\t-- cancellation propagation upstream.\n\t\t_parent = parent,\n\n\t\t-- Consumers are Promises that have chained onto this one.\n\t\t-- We track them for cancellation propagation downstream.\n\t\t_consumers = setmetatable({}, MODE_KEY_METATABLE),\n\t}\n\n\tif parent and parent._status == Promise.Status.Started then\n\t\tparent._consumers[self] = true\n\tend\n\n\tsetmetatable(self, Promise)\n\n\tlocal function resolve(...)\n\t\tself:_resolve(...)\n\tend\n\n\tlocal function reject(...)\n\t\tself:_reject(...)\n\tend\n\n\tlocal function onCancel(cancellationHook)\n\t\tif cancellationHook then\n\t\t\tif self._status == Promise.Status.Cancelled then\n\t\t\t\tcancellationHook()\n\t\t\telse\n\t\t\t\tself._cancellationHook = cancellationHook\n\t\t\tend\n\t\tend\n\n\t\treturn self._status == Promise.Status.Cancelled\n\tend\n\n\tcoroutine.wrap(function()\n\t\tlocal ok, _, result = runExecutor(\n\t\t\tself._source,\n\t\t\tcallback,\n\t\t\tresolve,\n\t\t\treject,\n\t\t\tonCancel\n\t\t)\n\n\t\tif not ok then\n\t\t\treject(result[1])\n\t\tend\n\tend)()\n\n\treturn self\nend\n\nfunction Promise.new(executor)\n\treturn Promise._new(debug.traceback(nil, 2), executor)\nend\n\nfunction Promise:__tostring()\n\treturn string.format(\"Promise(%s)\", self:getStatus())\nend\n\n--[[\n\tPromise.new, except pcall on a new thread is automatic.\n]]\nfunction Promise.defer(callback)\n\tlocal traceback = debug.traceback(nil, 2)\n\tlocal promise\n\tpromise = Promise._new(traceback, function(resolve, reject, onCancel)\n\t\tlocal connection\n\t\tconnection = Promise._timeEvent:Connect(function()\n\t\t\tconnection:Disconnect()\n\t\t\tlocal ok, _, result = runExecutor(traceback, callback, resolve, reject, onCancel)\n\n\t\t\tif not ok then\n\t\t\t\treject(result[1])\n\t\t\tend\n\t\tend)\n\tend)\n\n\treturn promise\nend\n\n-- Backwards compatibility\nPromise.async = Promise.defer\n\n--[[\n\tCreate a promise that represents the immediately resolved value.\n]]\nfunction Promise.resolve(...)\n\tlocal length, values = pack(...)\n\treturn Promise._new(debug.traceback(nil, 2), function(resolve)\n\t\tresolve(unpack(values, 1, length))\n\tend)\nend\n\n--[[\n\tCreate a promise that represents the immediately rejected value.\n]]\nfunction Promise.reject(...)\n\tlocal length, values = pack(...)\n\treturn Promise._new(debug.traceback(nil, 2), function(_, reject)\n\t\treject(unpack(values, 1, length))\n\tend)\nend\n\n--[[\n\tRuns a non-promise-returning function as a Promise with the\n  given arguments.\n]]\nfunction Promise._try(traceback, callback, ...)\n\tlocal valuesLength, values = pack(...)\n\n\treturn Promise._new(traceback, function(resolve)\n\t\tresolve(callback(unpack(values, 1, valuesLength)))\n\tend)\nend\n\n--[[\n\tBegins a Promise chain, turning synchronous errors into rejections.\n]]\nfunction Promise.try(...)\n\treturn Promise._try(debug.traceback(nil, 2), ...)\nend\n\n--[[\n\tReturns a new promise that:\n\t\t* is resolved when all input promises resolve\n\t\t* is rejected if ANY input promises reject\n]]\nfunction Promise._all(traceback, promises, amount)\n\tif type(promises) ~= \"table\" then\n\t\terror(string.format(ERROR_NON_LIST, \"Promise.all\"), 3)\n\tend\n\n\t-- We need to check that each value is a promise here so that we can produce\n\t-- a proper error rather than a rejected promise with our error.\n\tfor i, promise in pairs(promises) do\n\t\tif not Promise.is(promise) then\n\t\t\terror(string.format(ERROR_NON_PROMISE_IN_LIST, \"Promise.all\", tostring(i)), 3)\n\t\tend\n\tend\n\n\t-- If there are no values then return an already resolved promise.\n\tif #promises == 0 or amount == 0 then\n\t\treturn Promise.resolve({})\n\tend\n\n\treturn Promise._new(traceback, function(resolve, reject, onCancel)\n\t\t-- An array to contain our resolved values from the given promises.\n\t\tlocal resolvedValues = {}\n\t\tlocal newPromises = {}\n\n\t\t-- Keep a count of resolved promises because just checking the resolved\n\t\t-- values length wouldn't account for promises that resolve with nil.\n\t\tlocal resolvedCount = 0\n\t\tlocal rejectedCount = 0\n\t\tlocal done = false\n\n\t\tlocal function cancel()\n\t\t\tfor _, promise in ipairs(newPromises) do\n\t\t\t\tpromise:cancel()\n\t\t\tend\n\t\tend\n\n\t\t-- Called when a single value is resolved and resolves if all are done.\n\t\tlocal function resolveOne(i, ...)\n\t\t\tif done then\n\t\t\t\treturn\n\t\t\tend\n\n\t\t\tresolvedCount = resolvedCount + 1\n\n\t\t\tif amount == nil then\n\t\t\t\tresolvedValues[i] = ...\n\t\t\telse\n\t\t\t\tresolvedValues[resolvedCount] = ...\n\t\t\tend\n\n\t\t\tif resolvedCount >= (amount or #promises) then\n\t\t\t\tdone = true\n\t\t\t\tresolve(resolvedValues)\n\t\t\t\tcancel()\n\t\t\tend\n\t\tend\n\n\t\tonCancel(cancel)\n\n\t\t-- We can assume the values inside `promises` are all promises since we\n\t\t-- checked above.\n\t\tfor i, promise in ipairs(promises) do\n\t\t\tnewPromises[i] = promise:andThen(\n\t\t\t\tfunction(...)\n\t\t\t\t\tresolveOne(i, ...)\n\t\t\t\tend,\n\t\t\t\tfunction(...)\n\t\t\t\t\trejectedCount = rejectedCount + 1\n\n\t\t\t\t\tif amount == nil or #promises - rejectedCount < amount then\n\t\t\t\t\t\tcancel()\n\t\t\t\t\t\tdone = true\n\n\t\t\t\t\t\treject(...)\n\t\t\t\t\tend\n\t\t\t\tend\n\t\t\t)\n\t\tend\n\n\t\tif done then\n\t\t\tcancel()\n\t\tend\n\tend)\nend\n\nfunction Promise.all(promises)\n\treturn Promise._all(debug.traceback(nil, 2), promises)\nend\n\nfunction Promise.fold(list, callback, initialValue)\n\tassert(type(list) == \"table\", \"Bad argument #1 to Promise.fold: must be a table\")\n\tassert(type(callback) == \"function\", \"Bad argument #2 to Promise.fold: must be a function\")\n\n\tlocal accumulator = Promise.resolve(initialValue)\n\treturn Promise.each(list, function(resolvedElement, i)\n\t\taccumulator = accumulator:andThen(function(previousValueResolved)\n\t\t\treturn callback(previousValueResolved, resolvedElement, i)\n\t\tend)\n\tend):andThenReturn(accumulator)\nend\n\nfunction Promise.some(promises, amount)\n\tassert(type(amount) == \"number\", \"Bad argument #2 to Promise.some: must be a number\")\n\n\treturn Promise._all(debug.traceback(nil, 2), promises, amount)\nend\n\nfunction Promise.any(promises)\n\treturn Promise._all(debug.traceback(nil, 2), promises, 1):andThen(function(values)\n\t\treturn values[1]\n\tend)\nend\n\nfunction Promise.allSettled(promises)\n\tif type(promises) ~= \"table\" then\n\t\terror(string.format(ERROR_NON_LIST, \"Promise.allSettled\"), 2)\n\tend\n\n\t-- We need to check that each value is a promise here so that we can produce\n\t-- a proper error rather than a rejected promise with our error.\n\tfor i, promise in pairs(promises) do\n\t\tif not Promise.is(promise) then\n\t\t\terror(string.format(ERROR_NON_PROMISE_IN_LIST, \"Promise.allSettled\", tostring(i)), 2)\n\t\tend\n\tend\n\n\t-- If there are no values then return an already resolved promise.\n\tif #promises == 0 then\n\t\treturn Promise.resolve({})\n\tend\n\n\treturn Promise._new(debug.traceback(nil, 2), function(resolve, _, onCancel)\n\t\t-- An array to contain our resolved values from the given promises.\n\t\tlocal fates = {}\n\t\tlocal newPromises = {}\n\n\t\t-- Keep a count of resolved promises because just checking the resolved\n\t\t-- values length wouldn't account for promises that resolve with nil.\n\t\tlocal finishedCount = 0\n\n\t\t-- Called when a single value is resolved and resolves if all are done.\n\t\tlocal function resolveOne(i, ...)\n\t\t\tfinishedCount = finishedCount + 1\n\n\t\t\tfates[i] = ...\n\n\t\t\tif finishedCount >= #promises then\n\t\t\t\tresolve(fates)\n\t\t\tend\n\t\tend\n\n\t\tonCancel(function()\n\t\t\tfor _, promise in ipairs(newPromises) do\n\t\t\t\tpromise:cancel()\n\t\t\tend\n\t\tend)\n\n\t\t-- We can assume the values inside `promises` are all promises since we\n\t\t-- checked above.\n\t\tfor i, promise in ipairs(promises) do\n\t\t\tnewPromises[i] = promise:finally(\n\t\t\t\tfunction(...)\n\t\t\t\t\tresolveOne(i, ...)\n\t\t\t\tend\n\t\t\t)\n\t\tend\n\tend)\nend\n\n--[[\n\tRaces a set of Promises and returns the first one that resolves,\n\tcancelling the others.\n]]\nfunction Promise.race(promises)\n\tassert(type(promises) == \"table\", string.format(ERROR_NON_LIST, \"Promise.race\"))\n\n\tfor i, promise in pairs(promises) do\n\t\tassert(Promise.is(promise), string.format(ERROR_NON_PROMISE_IN_LIST, \"Promise.race\", tostring(i)))\n\tend\n\n\treturn Promise._new(debug.traceback(nil, 2), function(resolve, reject, onCancel)\n\t\tlocal newPromises = {}\n\t\tlocal finished = false\n\n\t\tlocal function cancel()\n\t\t\tfor _, promise in ipairs(newPromises) do\n\t\t\t\tpromise:cancel()\n\t\t\tend\n\t\tend\n\n\t\tlocal function finalize(callback)\n\t\t\treturn function (...)\n\t\t\t\tcancel()\n\t\t\t\tfinished = true\n\t\t\t\treturn callback(...)\n\t\t\tend\n\t\tend\n\n\t\tif onCancel(finalize(reject)) then\n\t\t\treturn\n\t\tend\n\n\t\tfor i, promise in ipairs(promises) do\n\t\t\tnewPromises[i] = promise:andThen(finalize(resolve), finalize(reject))\n\t\tend\n\n\t\tif finished then\n\t\t\tcancel()\n\t\tend\n\tend)\nend\n\n--[[\n\tIterates serially over the given an array of values, calling the predicate callback on each before continuing.\n\tIf the predicate returns a Promise, we wait for that Promise to resolve before continuing to the next item\n\tin the array. If the Promise the predicate returns rejects, the Promise from Promise.each is also rejected with\n\tthe same value.\n\n\tReturns a Promise containing an array of the return values from the predicate for each item in the original list.\n]]\nfunction Promise.each(list, predicate)\n\tassert(type(list) == \"table\", string.format(ERROR_NON_LIST, \"Promise.each\"))\n\tassert(type(predicate) == \"function\", string.format(ERROR_NON_FUNCTION, \"Promise.each\"))\n\n\treturn Promise._new(debug.traceback(nil, 2), function(resolve, reject, onCancel)\n\t\tlocal results = {}\n\t\tlocal promisesToCancel = {}\n\n\t\tlocal cancelled = false\n\n\t\tlocal function cancel()\n\t\t\tfor _, promiseToCancel in ipairs(promisesToCancel) do\n\t\t\t\tpromiseToCancel:cancel()\n\t\t\tend\n\t\tend\n\n\t\tonCancel(function()\n\t\t\tcancelled = true\n\n\t\t\tcancel()\n\t\tend)\n\n\t\t-- We need to preprocess the list of values and look for Promises.\n\t\t-- If we find some, we must register our andThen calls now, so that those Promises have a consumer\n\t\t-- from us registered. If we don't do this, those Promises might get cancelled by something else\n\t\t-- before we get to them in the series because it's not possible to tell that we plan to use it\n\t\t-- unless we indicate it here.\n\n\t\tlocal preprocessedList = {}\n\n\t\tfor index, value in ipairs(list) do\n\t\t\tif Promise.is(value) then\n\t\t\t\tif value:getStatus() == Promise.Status.Cancelled then\n\t\t\t\t\tcancel()\n\t\t\t\t\treturn reject(Error.new({\n\t\t\t\t\t\terror = \"Promise is cancelled\",\n\t\t\t\t\t\tkind = Error.Kind.AlreadyCancelled,\n\t\t\t\t\t\tcontext = string.format(\n\t\t\t\t\t\t\t\"The Promise that was part of the array at index %d passed into Promise.each was already cancelled when Promise.each began.\\n\\nThat Promise was created at:\\n\\n%s\",\n\t\t\t\t\t\t\tindex,\n\t\t\t\t\t\t\tvalue._source\n\t\t\t\t\t\t),\n\t\t\t\t\t}))\n\t\t\t\telseif value:getStatus() == Promise.Status.Rejected then\n\t\t\t\t\tcancel()\n\t\t\t\t\treturn reject(select(2, value:await()))\n\t\t\t\tend\n\n\t\t\t\t-- Chain a new Promise from this one so we only cancel ours\n\t\t\t\tlocal ourPromise = value:andThen(function(...)\n\t\t\t\t\treturn ...\n\t\t\t\tend)\n\n\t\t\t\ttable.insert(promisesToCancel, ourPromise)\n\t\t\t\tpreprocessedList[index] = ourPromise\n\t\t\telse\n\t\t\t\tpreprocessedList[index] = value\n\t\t\tend\n\t\tend\n\n\t\tfor index, value in ipairs(preprocessedList) do\n\t\t\tif Promise.is(value) then\n\t\t\t\tlocal success\n\t\t\t\tsuccess, value = value:await()\n\n\t\t\t\tif not success then\n\t\t\t\t\tcancel()\n\t\t\t\t\treturn reject(value)\n\t\t\t\tend\n\t\t\tend\n\n\t\t\tif cancelled then\n\t\t\t\treturn\n\t\t\tend\n\n\t\t\tlocal predicatePromise = Promise.resolve(predicate(value, index))\n\n\t\t\ttable.insert(promisesToCancel, predicatePromise)\n\n\t\t\tlocal success, result = predicatePromise:await()\n\n\t\t\tif not success then\n\t\t\t\tcancel()\n\t\t\t\treturn reject(result)\n\t\t\tend\n\n\t\t\tresults[index] = result\n\t\tend\n\n\t\tresolve(results)\n\tend)\nend\n\n--[[\n\tIs the given object a Promise instance?\n]]\nfunction Promise.is(object)\n\tif type(object) ~= \"table\" then\n\t\treturn false\n\tend\n\n\tlocal objectMetatable = getmetatable(object)\n\n\tif objectMetatable == Promise then\n\t\t-- The Promise came from this library.\n\t\treturn true\n\telseif objectMetatable == nil then\n\t\t-- No metatable, but we should still chain onto tables with andThen methods\n\t\treturn type(object.andThen) == \"function\"\n\telseif\n\t\ttype(objectMetatable) == \"table\"\n\t\tand type(rawget(objectMetatable, \"__index\")) == \"table\"\n\t\tand type(rawget(rawget(objectMetatable, \"__index\"), \"andThen\")) == \"function\"\n\tthen\n\t\t-- Maybe this came from a different or older Promise library.\n\t\treturn true\n\tend\n\n\treturn false\nend\n\n--[[\n\tConverts a yielding function into a Promise-returning one.\n]]\nfunction Promise.promisify(callback)\n\treturn function(...)\n\t\treturn Promise._try(debug.traceback(nil, 2), callback, ...)\n\tend\nend\n\n--[[\n\tCreates a Promise that resolves after given number of seconds.\n]]\ndo\n\t-- uses a sorted doubly linked list (queue) to achieve O(1) remove operations and O(n) for insert\n\n\t-- the initial node in the linked list\n\tlocal first\n\tlocal connection\n\n\tfunction Promise.delay(seconds)\n\t\tassert(type(seconds) == \"number\", \"Bad argument #1 to Promise.delay, must be a number.\")\n\t\t-- If seconds is -INF, INF, NaN, or less than 1 / 60, assume seconds is 1 / 60.\n\t\t-- This mirrors the behavior of wait()\n\t\tif not (seconds >= 1 / 60) or seconds == math.huge then\n\t\t\tseconds = 1 / 60\n\t\tend\n\n\t\treturn Promise._new(debug.traceback(nil, 2), function(resolve, _, onCancel)\n\t\t\tlocal startTime = Promise._getTime()\n\t\t\tlocal endTime = startTime + seconds\n\n\t\t\tlocal node = {\n\t\t\t\tresolve = resolve,\n\t\t\t\tstartTime = startTime,\n\t\t\t\tendTime = endTime,\n\t\t\t}\n\n\t\t\tif connection == nil then -- first is nil when connection is nil\n\t\t\t\tfirst = node\n\t\t\t\tconnection = Promise._timeEvent:Connect(function()\n\t\t\t\t\tlocal threadStart = Promise._getTime()\n\n\t\t\t\t\twhile first ~= nil and first.endTime < threadStart do\n\t\t\t\t\t\tlocal current = first\n\t\t\t\t\t\tfirst = current.next\n\n\t\t\t\t\t\tif first == nil then\n\t\t\t\t\t\t\tconnection:Disconnect()\n\t\t\t\t\t\t\tconnection = nil\n\t\t\t\t\t\telse\n\t\t\t\t\t\t\tfirst.previous = nil\n\t\t\t\t\t\tend\n\n\t\t\t\t\t\tcurrent.resolve(Promise._getTime() - current.startTime)\n\t\t\t\t\tend\n\t\t\t\tend)\n\t\t\telse -- first is non-nil\n\t\t\t\tif first.endTime < endTime then -- if `node` should be placed after `first`\n\t\t\t\t\t-- we will insert `node` between `current` and `next`\n\t\t\t\t\t-- (i.e. after `current` if `next` is nil)\n\t\t\t\t\tlocal current = first\n\t\t\t\t\tlocal next = current.next\n\n\t\t\t\t\twhile next ~= nil and next.endTime < endTime do\n\t\t\t\t\t\tcurrent = next\n\t\t\t\t\t\tnext = current.next\n\t\t\t\t\tend\n\n\t\t\t\t\t-- `current` must be non-nil, but `next` could be `nil` (i.e. last item in list)\n\t\t\t\t\tcurrent.next = node\n\t\t\t\t\tnode.previous = current\n\n\t\t\t\t\tif next ~= nil then\n\t\t\t\t\t\tnode.next = next\n\t\t\t\t\t\tnext.previous = node\n\t\t\t\t\tend\n\t\t\t\telse\n\t\t\t\t\t-- set `node` to `first`\n\t\t\t\t\tnode.next = first\n\t\t\t\t\tfirst.previous = node\n\t\t\t\t\tfirst = node\n\t\t\t\tend\n\t\t\tend\n\n\t\t\tonCancel(function()\n\t\t\t\t-- remove node from queue\n\t\t\t\tlocal next = node.next\n\n\t\t\t\tif first == node then\n\t\t\t\t\tif next == nil then -- if `node` is the first and last\n\t\t\t\t\t\tconnection:Disconnect()\n\t\t\t\t\t\tconnection = nil\n\t\t\t\t\telse -- if `node` is `first` and not the last\n\t\t\t\t\t\tnext.previous = nil\n\t\t\t\t\tend\n\t\t\t\t\tfirst = next\n\t\t\t\telse\n\t\t\t\t\tlocal previous = node.previous\n\t\t\t\t\t-- since `node` is not `first`, then we know `previous` is non-nil\n\t\t\t\t\tprevious.next = next\n\n\t\t\t\t\tif next ~= nil then\n\t\t\t\t\t\tnext.previous = previous\n\t\t\t\t\tend\n\t\t\t\tend\n\t\t\tend)\n\t\tend)\n\tend\nend\n\n--[[\n\tRejects the promise after `seconds` seconds.\n]]\nfunction Promise.prototype:timeout(seconds, rejectionValue)\n\tlocal traceback = debug.traceback(nil, 2)\n\n\treturn Promise.race({\n\t\tPromise.delay(seconds):andThen(function()\n\t\t\treturn Promise.reject(rejectionValue == nil and Error.new({\n\t\t\t\tkind = Error.Kind.TimedOut,\n\t\t\t\terror = \"Timed out\",\n\t\t\t\tcontext = string.format(\n\t\t\t\t\t\"Timeout of %d seconds exceeded.\\n:timeout() called at:\\n\\n%s\",\n\t\t\t\t\tseconds,\n\t\t\t\t\ttraceback\n\t\t\t\t),\n\t\t\t}) or rejectionValue)\n\t\tend),\n\t\tself,\n\t})\nend\n\nfunction Promise.prototype:getStatus()\n\treturn self._status\nend\n\n--[[\n\tCreates a new promise that receives the result of this promise.\n\n\tThe given callbacks are invoked depending on that result.\n]]\nfunction Promise.prototype:_andThen(traceback, successHandler, failureHandler)\n\tself._unhandledRejection = false\n\n\t-- Create a new promise to follow this part of the chain\n\treturn Promise._new(traceback, function(resolve, reject)\n\t\t-- Our default callbacks just pass values onto the next promise.\n\t\t-- This lets success and failure cascade correctly!\n\n\t\tlocal successCallback = resolve\n\t\tif successHandler then\n\t\t\tsuccessCallback = createAdvancer(\n\t\t\t\ttraceback,\n\t\t\t\tsuccessHandler,\n\t\t\t\tresolve,\n\t\t\t\treject\n\t\t\t)\n\t\tend\n\n\t\tlocal failureCallback = reject\n\t\tif failureHandler then\n\t\t\tfailureCallback = createAdvancer(\n\t\t\t\ttraceback,\n\t\t\t\tfailureHandler,\n\t\t\t\tresolve,\n\t\t\t\treject\n\t\t\t)\n\t\tend\n\n\t\tif self._status == Promise.Status.Started then\n\t\t\t-- If we haven't resolved yet, put ourselves into the queue\n\t\t\ttable.insert(self._queuedResolve, successCallback)\n\t\t\ttable.insert(self._queuedReject, failureCallback)\n\t\telseif self._status == Promise.Status.Resolved then\n\t\t\t-- This promise has already resolved! Trigger success immediately.\n\t\t\tsuccessCallback(unpack(self._values, 1, self._valuesLength))\n\t\telseif self._status == Promise.Status.Rejected then\n\t\t\t-- This promise died a terrible death! Trigger failure immediately.\n\t\t\tfailureCallback(unpack(self._values, 1, self._valuesLength))\n\t\telseif self._status == Promise.Status.Cancelled then\n\t\t\t-- We don't want to call the success handler or the failure handler,\n\t\t\t-- we just reject this promise outright.\n\t\t\treject(Error.new({\n\t\t\t\terror = \"Promise is cancelled\",\n\t\t\t\tkind = Error.Kind.AlreadyCancelled,\n\t\t\t\tcontext = \"Promise created at\\n\\n\" .. traceback,\n\t\t\t}))\n\t\tend\n\tend, self)\nend\n\nfunction Promise.prototype:andThen(successHandler, failureHandler)\n\tassert(\n\t\tsuccessHandler == nil or type(successHandler) == \"function\",\n\t\tstring.format(ERROR_NON_FUNCTION, \"Promise:andThen\")\n\t)\n\tassert(\n\t\tfailureHandler == nil or type(failureHandler) == \"function\",\n\t\tstring.format(ERROR_NON_FUNCTION, \"Promise:andThen\")\n\t)\n\n\treturn self:_andThen(debug.traceback(nil, 2), successHandler, failureHandler)\nend\n\n--[[\n\tUsed to catch any errors that may have occurred in the promise.\n]]\nfunction Promise.prototype:catch(failureCallback)\n\tassert(\n\t\tfailureCallback == nil or type(failureCallback) == \"function\",\n\t\tstring.format(ERROR_NON_FUNCTION, \"Promise:catch\")\n\t)\n\treturn self:_andThen(debug.traceback(nil, 2), nil, failureCallback)\nend\n\n--[[\n\tLike andThen, but the value passed into the handler is also the\n\tvalue returned from the handler.\n]]\nfunction Promise.prototype:tap(tapCallback)\n\tassert(type(tapCallback) == \"function\", string.format(ERROR_NON_FUNCTION, \"Promise:tap\"))\n\treturn self:_andThen(debug.traceback(nil, 2), function(...)\n\t\tlocal callbackReturn = tapCallback(...)\n\n\t\tif Promise.is(callbackReturn) then\n\t\t\tlocal length, values = pack(...)\n\t\t\treturn callbackReturn:andThen(function()\n\t\t\t\treturn unpack(values, 1, length)\n\t\t\tend)\n\t\tend\n\n\t\treturn ...\n\tend)\nend\n\n--[[\n\tCalls a callback on `andThen` with specific arguments.\n]]\nfunction Promise.prototype:andThenCall(callback, ...)\n\tassert(type(callback) == \"function\", string.format(ERROR_NON_FUNCTION, \"Promise:andThenCall\"))\n\tlocal length, values = pack(...)\n\treturn self:_andThen(debug.traceback(nil, 2), function()\n\t\treturn callback(unpack(values, 1, length))\n\tend)\nend\n\n--[[\n\tShorthand for an andThen handler that returns the given value.\n]]\nfunction Promise.prototype:andThenReturn(...)\n\tlocal length, values = pack(...)\n\treturn self:_andThen(debug.traceback(nil, 2), function()\n\t\treturn unpack(values, 1, length)\n\tend)\nend\n\n--[[\n\tCancels the promise, disallowing it from rejecting or resolving, and calls\n\tthe cancellation hook if provided.\n]]\nfunction Promise.prototype:cancel()\n\tif self._status ~= Promise.Status.Started then\n\t\treturn\n\tend\n\n\tself._status = Promise.Status.Cancelled\n\n\tif self._cancellationHook then\n\t\tself._cancellationHook()\n\tend\n\n\tif self._parent then\n\t\tself._parent:_consumerCancelled(self)\n\tend\n\n\tfor child in pairs(self._consumers) do\n\t\tchild:cancel()\n\tend\n\n\tself:_finalize()\nend\n\n--[[\n\tUsed to decrease the number of consumers by 1, and if there are no more,\n\tcancel this promise.\n]]\nfunction Promise.prototype:_consumerCancelled(consumer)\n\tif self._status ~= Promise.Status.Started then\n\t\treturn\n\tend\n\n\tself._consumers[consumer] = nil\n\n\tif next(self._consumers) == nil then\n\t\tself:cancel()\n\tend\nend\n\n--[[\n\tUsed to set a handler for when the promise resolves, rejects, or is\n\tcancelled. Returns a new promise chained from this promise.\n]]\nfunction Promise.prototype:_finally(traceback, finallyHandler, onlyOk)\n\tif not onlyOk then\n\t\tself._unhandledRejection = false\n\tend\n\n\t-- Return a promise chained off of this promise\n\treturn Promise._new(traceback, function(resolve, reject)\n\t\tlocal finallyCallback = resolve\n\t\tif finallyHandler then\n\t\t\tfinallyCallback = createAdvancer(\n\t\t\t\ttraceback,\n\t\t\t\tfinallyHandler,\n\t\t\t\tresolve,\n\t\t\t\treject\n\t\t\t)\n\t\tend\n\n\t\tif onlyOk then\n\t\t\tlocal callback = finallyCallback\n\t\t\tfinallyCallback = function(...)\n\t\t\t\tif self._status == Promise.Status.Rejected then\n\t\t\t\t\treturn resolve(self)\n\t\t\t\tend\n\n\t\t\t\treturn callback(...)\n\t\t\tend\n\t\tend\n\n\t\tif self._status == Promise.Status.Started then\n\t\t\t-- The promise is not settled, so queue this.\n\t\t\ttable.insert(self._queuedFinally, finallyCallback)\n\t\telse\n\t\t\t-- The promise already settled or was cancelled, run the callback now.\n\t\t\tfinallyCallback(self._status)\n\t\tend\n\tend, self)\nend\n\nfunction Promise.prototype:finally(finallyHandler)\n\tassert(\n\t\tfinallyHandler == nil or type(finallyHandler) == \"function\",\n\t\tstring.format(ERROR_NON_FUNCTION, \"Promise:finally\")\n\t)\n\treturn self:_finally(debug.traceback(nil, 2), finallyHandler)\nend\n\n--[[\n\tCalls a callback on `finally` with specific arguments.\n]]\nfunction Promise.prototype:finallyCall(callback, ...)\n\tassert(type(callback) == \"function\", string.format(ERROR_NON_FUNCTION, \"Promise:finallyCall\"))\n\tlocal length, values = pack(...)\n\treturn self:_finally(debug.traceback(nil, 2), function()\n\t\treturn callback(unpack(values, 1, length))\n\tend)\nend\n\n--[[\n\tShorthand for a finally handler that returns the given value.\n]]\nfunction Promise.prototype:finallyReturn(...)\n\tlocal length, values = pack(...)\n\treturn self:_finally(debug.traceback(nil, 2), function()\n\t\treturn unpack(values, 1, length)\n\tend)\nend\n\n--[[\n\tSimilar to finally, except rejections are propagated through it.\n]]\nfunction Promise.prototype:done(finallyHandler)\n\tassert(\n\t\tfinallyHandler == nil or type(finallyHandler) == \"function\",\n\t\tstring.format(ERROR_NON_FUNCTION, \"Promise:done\")\n\t)\n\treturn self:_finally(debug.traceback(nil, 2), finallyHandler, true)\nend\n\n--[[\n\tCalls a callback on `done` with specific arguments.\n]]\nfunction Promise.prototype:doneCall(callback, ...)\n\tassert(type(callback) == \"function\", string.format(ERROR_NON_FUNCTION, \"Promise:doneCall\"))\n\tlocal length, values = pack(...)\n\treturn self:_finally(debug.traceback(nil, 2), function()\n\t\treturn callback(unpack(values, 1, length))\n\tend, true)\nend\n\n--[[\n\tShorthand for a done handler that returns the given value.\n]]\nfunction Promise.prototype:doneReturn(...)\n\tlocal length, values = pack(...)\n\treturn self:_finally(debug.traceback(nil, 2), function()\n\t\treturn unpack(values, 1, length)\n\tend, true)\nend\n\n--[[\n\tYield until the promise is completed.\n\n\tThis matches the execution model of normal Roblox functions.\n]]\nfunction Promise.prototype:awaitStatus()\n\tself._unhandledRejection = false\n\n\tif self._status == Promise.Status.Started then\n\t\tlocal bindable = Instance.new(\"BindableEvent\")\n\n\t\tself:finally(function()\n\t\t\tbindable:Fire()\n\t\tend)\n\n\t\tbindable.Event:Wait()\n\t\tbindable:Destroy()\n\tend\n\n\tif self._status == Promise.Status.Resolved then\n\t\treturn self._status, unpack(self._values, 1, self._valuesLength)\n\telseif self._status == Promise.Status.Rejected then\n\t\treturn self._status, unpack(self._values, 1, self._valuesLength)\n\tend\n\n\treturn self._status\nend\n\nlocal function awaitHelper(status, ...)\n\treturn status == Promise.Status.Resolved, ...\nend\n\n--[[\n\tCalls awaitStatus internally, returns (isResolved, values...)\n]]\nfunction Promise.prototype:await()\n\treturn awaitHelper(self:awaitStatus())\nend\n\nlocal function expectHelper(status, ...)\n\tif status ~= Promise.Status.Resolved then\n\t\terror((...) == nil and \"Expected Promise rejected with no value.\" or (...), 3)\n\tend\n\n\treturn ...\nend\n\n--[[\n\tCalls await and only returns if the Promise resolves.\n\tThrows if the Promise rejects or gets cancelled.\n]]\nfunction Promise.prototype:expect()\n\treturn expectHelper(self:awaitStatus())\nend\n\n-- Backwards compatibility\nPromise.prototype.awaitValue = Promise.prototype.expect\n\n--[[\n\tIntended for use in tests.\n\n\tSimilar to await(), but instead of yielding if the promise is unresolved,\n\t_unwrap will throw. This indicates an assumption that a promise has\n\tresolved.\n]]\nfunction Promise.prototype:_unwrap()\n\tif self._status == Promise.Status.Started then\n\t\terror(\"Promise has not resolved or rejected.\", 2)\n\tend\n\n\tlocal success = self._status == Promise.Status.Resolved\n\n\treturn success, unpack(self._values, 1, self._valuesLength)\nend\n\nfunction Promise.prototype:_resolve(...)\n\tif self._status ~= Promise.Status.Started then\n\t\tif Promise.is((...)) then\n\t\t\t(...):_consumerCancelled(self)\n\t\tend\n\t\treturn\n\tend\n\n\t-- If the resolved value was a Promise, we chain onto it!\n\tif Promise.is((...)) then\n\t\t-- Without this warning, arguments sometimes mysteriously disappear\n\t\tif select(\"#\", ...) > 1 then\n\t\t\tlocal message = string.format(\n\t\t\t\t\"When returning a Promise from andThen, extra arguments are \" ..\n\t\t\t\t\"discarded! See:\\n\\n%s\",\n\t\t\t\tself._source\n\t\t\t)\n\t\t\twarn(message)\n\t\tend\n\n\t\tlocal chainedPromise = ...\n\n\t\tlocal promise = chainedPromise:andThen(\n\t\t\tfunction(...)\n\t\t\t\tself:_resolve(...)\n\t\t\tend,\n\t\t\tfunction(...)\n\t\t\t\tlocal maybeRuntimeError = chainedPromise._values[1]\n\n\t\t\t\t-- Backwards compatibility < v2\n\t\t\t\tif chainedPromise._error then\n\t\t\t\t\tmaybeRuntimeError = Error.new({\n\t\t\t\t\t\terror = chainedPromise._error,\n\t\t\t\t\t\tkind = Error.Kind.ExecutionError,\n\t\t\t\t\t\tcontext = \"[No stack trace available as this Promise originated from an older version of the Promise library (< v2)]\",\n\t\t\t\t\t})\n\t\t\t\tend\n\n\t\t\t\tif Error.isKind(maybeRuntimeError, Error.Kind.ExecutionError) then\n\t\t\t\t\treturn self:_reject(maybeRuntimeError:extend({\n\t\t\t\t\t\terror = \"This Promise was chained to a Promise that errored.\",\n\t\t\t\t\t\ttrace = \"\",\n\t\t\t\t\t\tcontext = string.format(\n\t\t\t\t\t\t\t\"The Promise at:\\n\\n%s\\n...Rejected because it was chained to the following Promise, which encountered an error:\\n\",\n\t\t\t\t\t\t\tself._source\n\t\t\t\t\t\t),\n\t\t\t\t\t}))\n\t\t\t\tend\n\n\t\t\t\tself:_reject(...)\n\t\t\tend\n\t\t)\n\n\t\tif promise._status == Promise.Status.Cancelled then\n\t\t\tself:cancel()\n\t\telseif promise._status == Promise.Status.Started then\n\t\t\t-- Adopt ourselves into promise for cancellation propagation.\n\t\t\tself._parent = promise\n\t\t\tpromise._consumers[self] = true\n\t\tend\n\n\t\treturn\n\tend\n\n\tself._status = Promise.Status.Resolved\n\tself._valuesLength, self._values = pack(...)\n\n\t-- We assume that these callbacks will not throw errors.\n\tfor _, callback in ipairs(self._queuedResolve) do\n\t\tcoroutine.wrap(callback)(...)\n\tend\n\n\tself:_finalize()\nend\n\nfunction Promise.prototype:_reject(...)\n\tif self._status ~= Promise.Status.Started then\n\t\treturn\n\tend\n\n\tself._status = Promise.Status.Rejected\n\tself._valuesLength, self._values = pack(...)\n\n\t-- If there are any rejection handlers, call those!\n\tif not isEmpty(self._queuedReject) then\n\t\t-- We assume that these callbacks will not throw errors.\n\t\tfor _, callback in ipairs(self._queuedReject) do\n\t\t\tcoroutine.wrap(callback)(...)\n\t\tend\n\telse\n\t\t-- At this point, no one was able to observe the error.\n\t\t-- An error handler might still be attached if the error occurred\n\t\t-- synchronously. We'll wait one tick, and if there are still no\n\t\t-- observers, then we should put a message in the console.\n\n\t\tlocal err = tostring((...))\n\n\t\tcoroutine.wrap(function()\n\t\t\tPromise._timeEvent:Wait()\n\n\t\t\t-- Someone observed the error, hooray!\n\t\t\tif not self._unhandledRejection then\n\t\t\t\treturn\n\t\t\tend\n\n\t\t\t-- Build a reasonable message\n\t\t\tlocal message = string.format(\n\t\t\t\t\"Unhandled Promise rejection:\\n\\n%s\\n\\n%s\",\n\t\t\t\terr,\n\t\t\t\tself._source\n\t\t\t)\n\n\t\t\tif Promise.TEST then\n\t\t\t\t-- Don't spam output when we're running tests.\n\t\t\t\treturn\n\t\t\tend\n\n\t\t\twarn(message)\n\t\tend)()\n\tend\n\n\tself:_finalize()\nend\n\n--[[\n\tCalls any :finally handlers. We need this to be a separate method and\n\tqueue because we must call all of the finally callbacks upon a success,\n\tfailure, *and* cancellation.\n]]\nfunction Promise.prototype:_finalize()\n\tfor _, callback in ipairs(self._queuedFinally) do\n\t\t-- Purposefully not passing values to callbacks here, as it could be the\n\t\t-- resolved values, or rejected errors. If the developer needs the values,\n\t\t-- they should use :andThen or :catch explicitly.\n\t\tcoroutine.wrap(callback)(self._status)\n\tend\n\n\tself._queuedFinally = nil\n\tself._queuedReject = nil\n\tself._queuedResolve = nil\n\n\t-- Clear references to other Promises to allow gc\n\tif not Promise.TEST then\n\t\tself._parent = nil\n\t\tself._consumers = nil\n\tend\nend\n\n--[[\n\tChains a Promise from this one that is resolved if this Promise is\n\tresolved, and rejected if it is not resolved.\n]]\nfunction Promise.prototype:now(rejectionValue)\n\tlocal traceback = debug.traceback(nil, 2)\n\tif self:getStatus() == Promise.Status.Resolved then\n\t\treturn self:_andThen(traceback, function(...)\n\t\t\treturn ...\n\t\tend)\n\telse\n\t\treturn Promise.reject(rejectionValue == nil and Error.new({\n\t\t\tkind = Error.Kind.NotResolvedInTime,\n\t\t\terror = \"This Promise was not resolved in time for :now()\",\n\t\t\tcontext = \":now() was called at:\\n\\n\" .. traceback,\n\t\t}) or rejectionValue)\n\tend\nend\n\n--[[\n\tRetries a Promise-returning callback N times until it succeeds.\n]]\nfunction Promise.retry(callback, times, ...)\n\tassert(type(callback) == \"function\", \"Parameter #1 to Promise.retry must be a function\")\n\tassert(type(times) == \"number\", \"Parameter #2 to Promise.retry must be a number\")\n\n\tlocal args, length = {...}, select(\"#\", ...)\n\n\treturn Promise.resolve(callback(...)):catch(function(...)\n\t\tif times > 0 then\n\t\t\treturn Promise.retry(callback, times - 1, unpack(args, 1, length))\n\t\telse\n\t\t\treturn Promise.reject(...)\n\t\tend\n\tend)\nend\n\n--[[\n\tConverts an event into a Promise with an optional predicate\n]]\nfunction Promise.fromEvent(event, predicate)\n\tpredicate = predicate or function()\n\t\treturn true\n\tend\n\n\treturn Promise._new(debug.traceback(nil, 2), function(resolve, reject, onCancel)\n\t\tlocal connection\n\t\tlocal shouldDisconnect = false\n\n\t\tlocal function disconnect()\n\t\t\tconnection:Disconnect()\n\t\t\tconnection = nil\n\t\tend\n\n\t\t-- We use shouldDisconnect because if the callback given to Connect is called before\n\t\t-- Connect returns, connection will still be nil. This happens with events that queue up\n\t\t-- events when there's nothing connected, such as RemoteEvents\n\n\t\tconnection = event:Connect(function(...)\n\t\t\tlocal callbackValue = predicate(...)\n\n\t\t\tif callbackValue == true then\n\t\t\t\tresolve(...)\n\n\t\t\t\tif connection then\n\t\t\t\t\tdisconnect()\n\t\t\t\telse\n\t\t\t\t\tshouldDisconnect = true\n\t\t\t\tend\n\t\t\telseif type(callbackValue) ~= \"boolean\" then\n\t\t\t\terror(\"Promise.fromEvent predicate should always return a boolean\")\n\t\t\tend\n\t\tend)\n\n\t\tif shouldDisconnect and connection then\n\t\t\treturn disconnect()\n\t\tend\n\n\t\tonCancel(function()\n\t\t\tdisconnect()\n\t\tend)\n\tend)\nend\n\nreturn Promise"
+  },
+  {
+    "id": "inputs/long-assignment-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "do\n\tlocal HitPart, HitPoint, HitNormal, HitMaterial = nil, Ray.Origin + Ray.Direction, Vector3.new(0, 1, 0), Enum.Material.Air\nend"
+  },
+  {
+    "id": "inputs/long-assignment-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local something = fooooooooooooooo == barrrrrrrrrrrr and func(arggggggggggggggggggggggggggggggggggggggggg1, argggggggggg2) or somethingeeeeeeeeeeee\n"
+  },
+  {
+    "id": "inputs/long-assignment-4.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "do\n\tdo\n\t\tlocal FrontDistanceX, FrontDistanceY =\n\t\t\tself.settings.FWsBoneLen * math.cos(math.rad(self.settings.FWsBoneAngle)),\n\t\t\tself.settings.FWsBoneLen * math.sin(math.rad(self.settings.FWsBoneAngle))\n\tend\nend\n"
+  },
+  {
+    "id": "inputs/long-assignment-5.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/292\nlocal musicId, musicTime, responseTick, responseOffset = remotes.Server.GetSpectatorInfo:InvokeServer(player, sendTick, anotherArgument)\n"
+  },
+  {
+    "id": "inputs/long-assignment-6.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/489\ndo\n\tlocal result = diff(\n\t\t{ test = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } },\n\t\t{ test = { 1, 2, 3, 4, 5, 6, 7, 8, 10, 9 } },\n\t\toptions\n\t)\nend\n\ndo\n\tlocal diff = createANewTableFromThisOne { thisIsAField = true, thisIsAnotherField = true, thisIsAFinalField = true, x = y }\nend\n"
+  },
+  {
+    "id": "inputs/long-assignment.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local LoadAddOn, UnitName, GetRealmName, UnitRace, UnitFactionGroup, IsInRaid = LoadAddOn, UnitName, GetRealmName, UnitRace, UnitFactionGroup, IsInRaid\n\nLoadAddOn, UnitName, GetRealmName, UnitRace, UnitFactionGroup, IsInRaid = LoadAddOn, UnitName, GetRealmName, UnitRace, UnitFactionGroup, IsInRaid\n\ndo\n\tlocal LoadAddOn, UnitName, GetRealmName, UnitRace, UnitFactionGroup, IsInRaid = LoadAddOn, UnitName, GetRealmName, UnitRace, UnitFactionGroup, IsInRaid\nend\n\ndo\n\tlocal XOffset, YOffset, ZOffset = CFrame.new(GlobalConfiguration.TPS_CAMERA_OFFSET.X, 0, 0), CFrame.new(0, GlobalConfiguration.TPS_CAMERA_OFFSET.Y, 0), CFrame.new(0, 0, GlobalConfiguration.TPS_CAMERA_OFFSET.Z)\nend"
+  },
+  {
+    "id": "inputs/multiline-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "checkVisitorFnArgs(\n\texpect,\n\tast,\n\t{ ... },\n\ttrue --[[ isEdited ]]\n)\n\nlocal test   --[[foo]] = true\n\n   --[[test]]\nlocal x = true"
+  },
+  {
+    "id": "inputs/multiline-expression-comments-1.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/524\nif ( object == \"linebreak\" or\t--Force a new line\n\ttype(object) == \"table\" and\t--Make sure this is an actual object before checking further.\n\t((container.flowMaxPerLine and currentPrimaryLine > container.flowMaxPerLine) or\t--We went past the max number of columns\n\t\tcurrentSecondaryOffset + object[\"Get\"..primaryDirection](object) > container[\"Get\"..primaryDirection](container)) ) then\t--We went past the max pixel width.\nend\n\nif ( name and\n\t((not strictFiltering) and\n\t\t( tokenTable[subgroup] or tokenTable[className] or (role and tokenTable[role]) or tokenTable[assignedRole] ) -- non-strict filtering\n\t) or\n\t\t( tokenTable[subgroup] and tokenTable[className] and ((role and tokenTable[role]) or tokenTable[assignedRole]) ) -- strict filtering\n) then\n\nend\n"
+  },
+  {
+    "id": "inputs/multiline-expressions-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "if not (one and two and three and not (four and five) and six and not (seven and eight and nine and ten and eleven and twelve and thirteen and fourteen and fifteen and sixteen and seventeen)) then\n\tprint(\"foo\")\nend\n\nlocal longString = foo(\n\t\"We are wrapping this %s \" .. \"onto multiple lines \" .. \"for ease of editing and %d readability\" .. \"and I continue to extend this string\" .. \"so it can wrap even further\",\n\tmyStringVar,\n\tmyNumberVar\n)\n\nreturn node.kind == Kind.VARIABLE\n  or node.kind == Kind.INT\n  or node.kind == Kind.FLOAT\n  or node.kind == Kind.STRING\n  or node.kind == Kind.BOOLEAN\n  or node.kind == Kind.NULL\n  or node.kind == Kind.ENUM\n  or node.kind == Kind.LIST\n  or node.kind == Kind.OBJECT"
+  },
+  {
+    "id": "inputs/multiline-expressions-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "do\n\tdo\n\t\tdo\n\t\t\tdo\n\t\t\t\tlocal text = \"Players: \" .. #Server_Container.ARandomVariableWhichIsVeryLongSoThatThisGetsOverTheColumnLimit.Players_F:GetChildren() - 1 .. \"/20\"\n\t\t\t\tlocal ratio = (minAxis - minAxisSize) / delta * (self.props.maxScaleRatio - self.props.minScaleRatio) + self.props.minScaleRatio\n\t\t\t\tlocal ratio2 = (minAxis - minAxisSize) / delta * (self.props.maxScaleRatio - self.props.minScaleRatio) * self.props.aRandomVariableWhichIsVeryLong + self.props.minScaleRatio\n\t\t\tend\n\t\tend\n\tend\nend"
+  },
+  {
+    "id": "inputs/multiline-expressions-4.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function SetCallsign(Player, Callsign)\n\tif Settings.PolicingSetup.Radio or (table.find(Settings.PolicingSetup.CallsignPrefix, string.sub(Callsign, 1, 2)) and tonumber(string.sub(Callsign, 3, 4))) then\n\t\tPlayer:SetAttribute(\"Callsign\", Callsign)\n\tend\nend"
+  },
+  {
+    "id": "inputs/multiline-expressions-5.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/287: whitespace around tokens causes inconsistency\nlocal foo = {\n\tgetTileProps = function(tile)\n\t\tlocal result = {\n\t\t\tadId = not GetFFlagLuaAppAddUniverseIdToGameImpress()         and           (tile.props.entry and tile.props.entry.adId)\n\t\t\t\tor nil,\n\t\t}\n\tend,\n}\n"
+  },
+  {
+    "id": "inputs/multiline-expressions-6.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/432: shape was not correctly reset for the new line of hanging expression\nlocal function test()\n\treturn \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. \"test\"\n\t\t.. foo(long_function_name_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa())\nend\n"
+  },
+  {
+    "id": "inputs/multiline-expressions-indent-block.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local expr = first_______________________________________________________________________________________________________\n\tand function()\n\tfoo()\nend"
+  },
+  {
+    "id": "inputs/multiline-expressions.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "if someReallyLongCondition and someOtherReallyLongCondition and somethingElse and someReallyLongCondition and someOtherReallyLongCondition and somethingElse then\n    print(\"foo\")\nend\n\nfoo = someReallyLongCondition * someOtherReallyLongCondition * somethingElse * someReallyLongCondition * someOtherReallyLongCondition * somethingElse\n\nlocal foo = someReallyLongCondition and someOtherReallyLongCondition == foo and somethingElse and someReallyLongCondition and someOtherReallyLongCondition and somethingElse\n\nrepeat print(\"foo\") until someReallyLongCondition and someOtherReallyLongCondition and somethingElse and someReallyLongCondition and someOtherReallyLongCondition and somethingElse\n\nwhile someReallyLongCondition and someOtherReallyLongCondition and somethingElse and someReallyLongCondition and someOtherReallyLongCondition and somethingElse do\n    print(\"foo\")\nend\n\nif foo(aVeryLongValue, anotherVeryLongValue, someEvenMoreLongValues, evenMoreLongValues, whenWillTheseLongValuesEverEnd) and someOtherReallyLongCondition and somethingElse and someReallyLongCondition and someOtherReallyLongCondition and somethingElse then\n    print(\"foo\")\nend\n\nbaz(first_arg___ooooooooooooooooooooooooooooooooooooooooooo, second_arg___qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq, function() if\n\t\t\tmultiline_if___aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\t\t\tand multiline_if___bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\tthen\n\t\t\tfoo()\n\t\tend\n\tend\n)"
+  },
+  {
+    "id": "inputs/multiple-lines-betwen-statements.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = 1\n\n\nlocal y = 2\n\n\n\nlocal z = 3"
+  },
+  {
+    "id": "inputs/number.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local a = 0.5\nlocal b = .5\nlocal c = 100\nlocal d = 5e-5\nlocal e = -.5\nlocal f = .2e-5\nlocal g = -.1e+5\nlocal h = 0x12"
+  },
+  {
+    "id": "inputs/numeric-for-comment-before-do.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "for i = 1, 2 -- comment\ndo\n\tprint(i)\nend\n\nfor i = 1, 10, 2 -- comment\ndo\n\tprint(i)\nend\n\nfor i = 1, 2\n-- comment\ndo\n\tprint(i)\nend\n\nfor i = 1, 2 --[[ comment ]] do\n\tprint(i)\nend\n"
+  },
+  {
+    "id": "inputs/parentheses-comment-after-open.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local a, b, c = true, false, true\nif a\n\tand ( -- comment\n\t\tb or c\n\t)\nthen\n\tprint(\"yes\")\nend\n\nlocal x = ( -- comment\n\t1 + 2\n)\n"
+  },
+  {
+    "id": "inputs/punctuated-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/637\nfunction foo()\n\treturn function()\n\t\tlocal x = 1\n\tend,\n\t-- comment\n\tfunction(newScan)\n\t\tscan = newScan\n\tend\nend\n\nfunction foo()\n\tlocal x = function()\n\t\tlocal x = 1\n\tend,\n\t-- comment\n\tfunction(newScan)\n\t\tscan = newScan\n\tend\nend\n\nfunction foo()\n\treturn function()\n\t\tlocal x = 1\n\tend,\n\n\t-- comment\n\tfunction(newScan)\n\t\tscan = newScan\n\tend\nend\n\nfunction foo()\n\tlocal x = function()\n\t\tlocal x = 1\n\tend,\n\n\t-- comment\n\tfunction(newScan)\n\t\tscan = newScan\n\tend\nend\n\n"
+  },
+  {
+    "id": "inputs/repeat-block-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local function foo(bar)\n\tlocal count = 0\n\n\trepeat\n\t\tcount = count + 1\n\tuntil count == 10\nend"
+  },
+  {
+    "id": "inputs/repeat-block.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "repeat x = x + 1 until true"
+  },
+  {
+    "id": "inputs/return-comments-1.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/504\nlocal x = {\n\tFragmentDefinition = function(ref)\n\t\tlocal name, typeCondition, variableDefinitions, directives, selectionSet =\n\t\t\tref.name, ref.typeCondition, ref.variableDefinitions, ref.directives, ref.selectionSet\n\t\treturn\n\t\t-- Note: fragment variable definitions are experimental and may be changed\n\t\t-- or removed in the future.\n\t\t\t(\"fragment %s%s \"):format(\n\t\t\t\ttostring(name),\n\t\t\t\ttostring(wrap(\"(\", join(variableDefinitions, \", \"), \")\"))\n\t\t\t) .. (\"on %s %s\"):format(\n\t\t\t\ttostring(typeCondition),\n\t\t\t\ttostring(wrap(\"\", join(directives, \" \"), \" \"))\n\t\t\t) .. tostring(selectionSet)\n        end,\n}\n"
+  },
+  {
+    "id": "inputs/return-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/662\nfunction f()\n\treturn a -- adoc\n\t\t, b -- bdoc\nend\n"
+  },
+  {
+    "id": "inputs/return-hanging-expression-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "return cframe\n\t-- Clamp & transform into world space\n\t* Vector3.new(\n\t\tmath.clamp(transform.X, -halfSize.X, halfSize.X),\n\t\tmath.clamp(transform.Y, -halfSize.Y, halfSize.Y),\n\t\tmath.clamp(transform.Z, -halfSize.Z, halfSize.Z)\n\t), cframe.Position\n"
+  },
+  {
+    "id": "inputs/return-hanging-expression-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function foo()\n\treturn (\n\t\tlong_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t), (\n\t\tlong_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t)\nend\n\nfunction foo()\n\treturn foo and bar or baz, (\n\t\tlong_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t)\nend\n\nfunction foo()\n\treturn not (\n\t\tlong_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t\t+ long_variable_name\n\t)\nend\n"
+  },
+  {
+    "id": "inputs/return-hanging-expression.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function foo()\n\treturn fooooooooooooooooooo(barrr) or foooooooooooooooooooooooooooooooooooooooooooooooooooooopppo(barrrrrrrrrrrrrr)(hello) or bazzzzzzzzzzzzzzzzzz\n  end\n\n"
+  },
+  {
+    "id": "inputs/return-multiple-functions.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/302\nreturn function()\n\tif overrides == nil then\n\t\tsetupOverrides()\n\tend\n\n\tif overrides[key] == nil then\n\t\treturn value\n\tend\n\n\treturn overrides[key]\nend, function(callback)\n\toverrideWatchers[key] = callback\nend\n"
+  },
+  {
+    "id": "inputs/return-multiple-tables.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/302\nreturn {\n\tfoo = bar,\n\tfoo = bar,\n\tfoo = bar,\n\tfoo = bar,\n\tfoo = bar,\n\tfoo = bar,\n\tfoo = bar,\n\tfoo = bar,\n}, {\n\tbar = baz,\n\tbar = baz,\n\tbar = baz,\n\tbar = baz,\n\tbar = baz,\n\tbar = baz,\n\tbar = baz,\n\tbar = baz,\n}\n"
+  },
+  {
+    "id": "inputs/return-newline-after-token.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/605\nfunction foo()\n\treturn\n\t\tdelta.tag == Band or\n\t\tdelta.tag == Drum or\n\t\tdelta.tag == Bass\nend\n\nfunction foo()\n\treturn\n\t\tdelta.tag == Band or\n\t\tdelta.tag == Drum or\n\t\tdelta.tag == Bass or\n\t\tdelta.tag == Lol or\n\t\tdelta.tag == Hello or\n\t\tdelta.tag == Drum or\n\t\tdelta.tag == Bass\nend\n"
+  },
+  {
+    "id": "inputs/semicolon-1.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = 1; -- comment\ndo\n\treturn; -- bad\nend; -- comment\n\nlocal y; -- comment\nz = 5; -- comment\n\nrepeat x = x + 1 until x > 5; -- comment\n\nfor x,y in pairs(z) do\n\tbreak; -- comment\nend; -- comment\n\nif x then end; -- comment\n\nfunction foo()\nend; -- comment\n\nlocal function bar()\nend; -- comment\n\nfor i = 1, 10 do\nend; -- comment\n\nwhile true do\nend; -- comment\n\ncall(\"hello\"); -- comment\ncall\"hello\"; -- comment\ncall { foo = bar }; -- comment\n\nreturn x; -- comment\n"
+  },
+  {
+    "id": "inputs/semicolon-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/431\nlocal Packages; --[[ ROBLOX comment: must define Packages module ]]\nlocal boo = --[[a comment]]\nrequire(Packages.foo)\n--[[another comment]];\n--[[yet another comment]]\n"
+  },
+  {
+    "id": "inputs/semicolon-comments-ordering.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = a <= b --[[ some block comment ]]; -- inline comment\nfn() --[[ some block comment 2 ]]; -- inline comment 2\n"
+  },
+  {
+    "id": "inputs/single-arg-function-calls.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "do\n\tdo\n\t\tdo\n\t\t\tdo\n\t\t\t\tdo\n\t\t\t\t\tdo\n\t\t\t\t\t\tjestExpect(ReactIs.typeOf(React.createElement(React.Profiler, { id = \"foo\", onRender = jest.fn() }))).toBe(ReactIs.Profiler)\n\t\t\t\t\tend\n\t\t\t\tend\n\t\t\tend\n\t\tend\n\tend\nend\n"
+  },
+  {
+    "id": "inputs/string-brackets-index.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = {\n\t[ [[test]] ] = true,\n\t[([[foo]])] = true,\n\t[( [[bar]] )] = true,\n\t[ ([[baz]]) ] = true,\n}\n\nfoo[ [[test]] ] = false\nfoo[([[foo]])] = true\nfoo[( [[bar]] )] = true\nfoo[ ([[baz]]) ] = true\n"
+  },
+  {
+    "id": "inputs/string-escapes-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- standard escapes\nlocal a = \"foo \\a \\b \\f \\n \\r \\t \\v \\\\ \\\" \\'\"\n\n-- decimal escapes\nlocal b = \"\\000 \\001 \\189 \\254 \\255\"\nlocal b2 = \"\\1 \\2 \\71\\9\"\n\n-- lua 5.2: hex escapes\nlocal c = \"hello \\x77\\x6f\\x72\\x6c\\x64\\x99\"\n\n-- lua 5.2: \\z\nlocal d = \"hello \\z  test\"\n\n-- lua 5.3: utf8\nlocal e = \"\\u{123} \\u{255}\"\n\n-- wrong:\nlocal f = \"\\q \\p \\e\"\n"
+  },
+  {
+    "id": "inputs/string-escapes.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = 'this \\'string\\' has \\'escaped\\' single quotes with \"double quotes\"'\nlocal bar = \"test \\'foo\\' \\\"bar\\\"\"\nlocal baz = '\\\\\"\"\"'"
+  },
+  {
+    "id": "inputs/table-1.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = {\"bar\", \"baz\", \"foo\", \"bar\", \"baz\", \"foo\", \"bar\", \"baz\", \"foo\", \"bar\", \"baz\", \"foo\", \"bar\", \"baz\", \"foo\", \"bar\", \"baz\"}\n\nlocal foo = {\"bar\", \"baz\", \"foo\", \"bar\", \"baz\", \"foo\",\n\t\"bar\", \"baz\", \"foo\", \"bar\", \"baz\", \"foo\", \"bar\",\n\t\"baz\", \"foo\", \"bar\", \"baz\", \"foo\", \"bar\", \"baz\"}\n\nlocal foo = {\n\n}"
+  },
+  {
+    "id": "inputs/table-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = {  \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\", \"aaaa\"  }"
+  },
+  {
+    "id": "inputs/table-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foooooooooooooo = { \"barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\" .. \"bazzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}\n\nlocal barrrrrrrrrrrrr = { foooooooooooooooooo = \"barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\" .. \"bazzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}\n\nlocal bazzzzzzzzzzzzzz = { [foo()] = \"barrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\" .. \"bazzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}"
+  },
+  {
+    "id": "inputs/table-4.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local thisisathing = {this_is_one = \"one\", this_is_two = \"two\", this_is_three = \"three\", this_is_four = \"four\", f = \"b\"}\n"
+  },
+  {
+    "id": "inputs/table-5.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "a = {\n\tkey1 = string.format(\"test\", \"test\", \"test\", \"test\", \"test\", \"test\", \"test\", \"test\", \"test\", \"test\", variable_names),\n\tkey2 = string.format(\"test\", \"test\", \"test\", \"test\", \"test\", \"test\", \"test\", \"test\", \"test\", \"test\", variable_names),\n}\n"
+  },
+  {
+    "id": "inputs/table-6.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/296\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa({ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = false})\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa({ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = false })\n"
+  },
+  {
+    "id": "inputs/table-7.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/436\nlocal OffsetEnum = {aValue = 10, anotherValue = 11, yetAnotherValue = 12, reset = 0, postReset = 1, aaaaaaaaaaa = true}\n\nlocal OffsetEnum = { aValue = 10, anotherValue = 11, yetAnotherValue = 12, reset = 0, postReset = 1, aaaaaaaaa = true }\n"
+  },
+  {
+    "id": "inputs/table-8.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/551\nlocal test = {\n\t{ \"http://example.com/b//c//d;p?q#blarg\", \"http://u:p@h.com/p/a/t/h?s#hash2\", \"http://u:p@h.com/p/a/t/h?s#hash2\" },\n}\n"
+  },
+  {
+    "id": "inputs/table-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/318\nlocal a = {\n\tb = -- equals trailing comment\n\t\tfoo(),\n\tc -- key trailing comment\n\t\t= bar(),\n\t-- expression leading comment\n\t\"d\",\n\t-- key leading comment\n\te -- key trailing comment\n\t-- equals leading comment\n\t= -- equals trailing comment\n\tbaz(),\n\n\n\t[\"f\"] = -- equals trailing comment\n\t\tfoo(),\n\t[\"g\"] -- key trailing comment\n\t\t= bar(),\n\t-- key leading comment\n\t[\"h\"] -- key trailing comment\n\t-- equals leading comment\n\t= -- equals trailing comment\n\tbaz(),\n}\n\nlocal b = {\n    b =  -- a comment breaks it\n    {\n        c = \"d\",\n    },\n}\n\nlocal c = {\n\t-- comment group 1\n\t-- part of this group\n\n\t-- another comment group\n\t-- dont group with the above comment group\n\tx = y\n}\n"
+  },
+  {
+    "id": "inputs/table-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local x = {\n\t\"foo\", -- comment\n\t\"bar\", -- test\n\t\"baz\" -- test\n}\n\nlocal foo = {\n\tMinSize = call(0, 0),\n\tMaxSize = call(math.huge, 500) -- TODO: Set this up\n}\n\nlocal x = { -- comment\n    hello = \"world\",\n    foo = \"bar\",\n}\n\nlocal foo = { -- bar\n}\n\nlocal bar = { baz -- bar\n}\n\nlocal baz = {\n\t-- foo\n}\n\nlocal foobar = {\n\t\"string\"\n} -- trailing comment\n\n\nlocal tbl = Roact.createElement({\n\t-- comment\n\ta = test\n\t-- comment\n})"
+  },
+  {
+    "id": "inputs/table-field-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/942\nlocal t = {\n\tplus_one =\n    ---@param n number\n\t---@return number\n    function(n)\n\t\treturn n + 1\n\tend  ,\n}\n"
+  },
+  {
+    "id": "inputs/table-field-comments-3.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/942\nlocal mixed = {\n\t--- identity\n\t---@param n number\n\t---@return number\n\tfunction(n)\n\t\treturn n\n\tend,\n\tplus_one =\n\t\t---@param n number\n\t\t---@return number\n\t\tfunction(n)\n\t\t\treturn n + 1\n\t\tend,\n}\n"
+  },
+  {
+    "id": "inputs/table-field-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/471\nlocal foo = {\n\tx = props.Item.Type == \"Crystal\"\n\t\tand utf8.char(0x221e) -- Infinite symbol\n\t\tor nil,\n}\n"
+  },
+  {
+    "id": "inputs/table-field-hanging-1.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/542\n-- https://github.com/JohnnyMorganz/StyLua/issues/541\nlocal thisIsATable = {\n\tCreateAnElementFromThisTable = SomethingIsSelected and getTheSelectedThing(TheSelectedItem) or getTheSelectedThing(NoItemSelected)\n}\n"
+  },
+  {
+    "id": "inputs/table-functions.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = {} function foo.bar(baz) print(x,y) end"
+  },
+  {
+    "id": "inputs/table-multiline-fields.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local obj = { method1 = function(self) end, method2 = function(self, name) end }\n\nlocal obj = { method1 = function(self) print(true) end, method2 = function(self, name) end }\n\nlocal obj = { method1 = function(self) end, method2 = function(self, name) end, method3 = function(self) end, method4 = function(self, name) end, [\"some-method\"] = function(self) end, [\"another-method\"] = function(self, name) end, [\"some-another-method\"] = function(self) end, [\"yet-another-method\"] = function(self, name) end }"
+  },
+  {
+    "id": "inputs/table-trailing-comma-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/547\nlocal too = {\n\tx,\t\t-- string\n\ty\t\t-- string\n}\n"
+  },
+  {
+    "id": "inputs/table-wrapping.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "local foo = {\n    {\"foobarbazfoobarbaz\", \"foobarbazfoobarbaz\"},\n    {\"foobarbazfoobarbaz\", \"foobarbazfoobarbaz\"},\n    {\"foobarbazfoobarbaz\", \"foobarbazfoobarbaz\"},\n    {\"foobarbazfoobarbaz\", \"foobarbazfoobarbaz\"}\n}"
+  },
+  {
+    "id": "inputs/var-expression-comments-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/509\nlocal foo = bar -- comment after bar\n        .fizz -- comment after fizz\n"
+  },
+  {
+    "id": "inputs/var-expression-comments.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "-- https://github.com/JohnnyMorganz/StyLua/issues/500\nlocal foo = bar\n  -- comment 1\n  .fizz\n  -- comment 2\n  .buzz\n"
+  },
+  {
+    "id": "inputs/while-1.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "   while    true    do  \n\tprint(\"foo\")\n end"
+  },
+  {
+    "id": "inputs/while-2.lua",
+    "suite": "inputs",
+    "version": "LUA_5_3",
+    "source": "function foo()\n\twhile NextFreq.Access ~= true and not Llama.List.find(NextFreq.Access, Players.LocalPlayer.Team.Name) and NextIndex > #Constants.RADIO_CHANNEL_ORDER do\n\t\tprint(\"test\")\n\tend\nend"
+  },
+  {
+    "id": "inputs-lua52/goto-1.lua",
+    "suite": "inputs-lua52",
+    "version": "LUA_5_3",
+    "source": "for i=1,10 do if i == 1 then goto skip end end\n::skip::"
+  },
+  {
+    "id": "inputs-lua52/goto-2.lua",
+    "suite": "inputs-lua52",
+    "version": "LUA_5_3",
+    "source": "-- http://lua-users.org/wiki/GotoStatement\n::redo:: for x=1,10 do for y=1,10 do\n\tif not f(x,y) then goto continue end\n\tif not g(x,y) then goto skip end\n\tif not h(x,y) then goto redo end\n\t::continue::\n  end end ::skip::"
+  },
+  {
+    "id": "inputs-lua53/binary-operators.lua",
+    "suite": "inputs-lua53",
+    "version": "LUA_5_3",
+    "source": "local a = 1 & 2\nlocal b = 1 | 2\nlocal c = 1 << 2\nlocal d = 1 >> 2\nlocal e = 1 ~ 2\nlocal f = 1 // 2\n"
+  },
+  {
+    "id": "inputs-lua53/unary-operators.lua",
+    "suite": "inputs-lua53",
+    "version": "LUA_5_3",
+    "source": "local x = ~1\n"
+  },
+  {
+    "id": "inputs-lua54/attributes-1.lua",
+    "suite": "inputs-lua54",
+    "version": "LUA_5_4",
+    "source": "local a <const> = 5\nlocal d <close>\nlocal e <const>, f <close> = 1, 2\nlocal g <const>, h <close>\nlocal i <const>, j, k <close>\n"
+  },
+  {
+    "id": "inputs-lua54/attributes-2.lua",
+    "suite": "inputs-lua54",
+    "version": "LUA_5_4",
+    "source": "local a <attribute_with_random_name> = 1\n"
+  }
+]

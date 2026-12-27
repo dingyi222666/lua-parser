@@ -8,6 +8,7 @@ import io.github.dingyi222666.luaparser.parser.ast.node.BinaryExpression
 import io.github.dingyi222666.luaparser.parser.ast.node.CallStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.ChunkNode
 import io.github.dingyi222666.luaparser.parser.ast.node.ConstantNode
+import io.github.dingyi222666.luaparser.parser.ast.node.DoStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.ExpressionOperator
 import io.github.dingyi222666.luaparser.parser.ast.node.Identifier
 import io.github.dingyi222666.luaparser.parser.ast.node.IndexExpression
@@ -24,7 +25,8 @@ import kotlin.test.assertTrue
  * AndroLua C-style compound assignment desugaring (`n += 1` parses as `n = n + 1`).
  *
  * Covers the acceptance matrix for the lexer's dedicated `+=` `-=` `*=` `/=` `//=`
- * tokens (the lexer has no MOD_ASSIGN, so `%=` is out of scope):
+ * `%=` `..=` `&=` `|=` `^=` `<<=` `>>=` tokens under `LuaVersion.ANDROLUA_5_3`,
+ * plus strict rejection under `LUA_5_3`/`LUA_5_4` and contextual ALua+ `defer`.
  *
  * 1. `local n = 1` + `n += 2` parses with zero recovery diagnostics; statement 2 is an
  *    [AssignmentStatement] whose assigned target is the Identifier `n` and whose value is
@@ -108,7 +110,14 @@ class CompoundAssignmentTddTest {
             "-=" to ExpressionOperator.MINUS,
             "*=" to ExpressionOperator.MULT,
             "/=" to ExpressionOperator.DIV,
-            "//=" to ExpressionOperator.DOUBLE_DIV
+            "//=" to ExpressionOperator.DOUBLE_DIV,
+            "%=" to ExpressionOperator.MOD,
+            "..=" to ExpressionOperator.CONCAT,
+            "&=" to ExpressionOperator.BIT_AND,
+            "|=" to ExpressionOperator.BIT_OR,
+            "^=" to ExpressionOperator.BIT_EXP,
+            "<<=" to ExpressionOperator.BIT_LT,
+            ">>=" to ExpressionOperator.BIT_GT,
         )
 
         cases.forEach { (operatorText, expectedOperator) ->
@@ -199,15 +208,21 @@ class CompoundAssignmentTddTest {
 
     @Test
     fun strictModeParsesCompoundAssignmentsWithoutExceptions() {
-        listOf("+=", "-=", "*=", "/=", "//=").forEach { operatorText ->
-            val expectedOperator = when (operatorText) {
-                "+=" -> ExpressionOperator.ADD
-                "-=" -> ExpressionOperator.MINUS
-                "*=" -> ExpressionOperator.MULT
-                "/=" -> ExpressionOperator.DIV
-                else -> ExpressionOperator.DOUBLE_DIV
-            }
-
+        val cases = listOf(
+            "+=" to ExpressionOperator.ADD,
+            "-=" to ExpressionOperator.MINUS,
+            "*=" to ExpressionOperator.MULT,
+            "/=" to ExpressionOperator.DIV,
+            "//=" to ExpressionOperator.DOUBLE_DIV,
+            "%=" to ExpressionOperator.MOD,
+            "..=" to ExpressionOperator.CONCAT,
+            "&=" to ExpressionOperator.BIT_AND,
+            "|=" to ExpressionOperator.BIT_OR,
+            "^=" to ExpressionOperator.BIT_EXP,
+            "<<=" to ExpressionOperator.BIT_LT,
+            ">>=" to ExpressionOperator.BIT_GT,
+        )
+        cases.forEach { (operatorText, expectedOperator) ->
             val chunk = strict("local n = 1\nn $operatorText 2")
             val statements = chunk.body.statements
             assertTrue(statements.size == 2, "expected two statements for <$operatorText>")
@@ -224,8 +239,80 @@ class CompoundAssignmentTddTest {
     }
 
     @Test
+    fun standardLua53AndLua54StrictlyRejectAllCompoundAssignments() {
+        val operators = listOf("+=", "-=", "*=", "/=", "//=", "%=", "..=", "&=", "|=", "^=", "<<=", ">>=")
+        for (version in listOf(LuaVersion.LUA_5_3, LuaVersion.LUA_5_4)) {
+            for (op in operators) {
+                assertFails("Expected $version strict mode to reject $op") {
+                    LuaParser(luaVersion = version, errorRecovery = false).parse("local n = 1\nn $op 2")
+                }
+            }
+        }
+    }
+
+    @Test
     fun strictModeStillRejectsIncompleteCompoundAssignmentRhs() {
-        assertFails { strict("n +=") }
+        listOf("n +=", "n %=", "s ..=", "m &=", "m |=", "m ^=", "sh <<=", "sh >>=").forEach { src ->
+            assertFails("Expected strict failure for <$src>") { strict(src) }
+        }
+    }
+
+    @Test
+    fun contextualDeferStatementParsesAndRoundTripsInAndroLuaWithoutBreakingDeferIdentifier() {
+        val samples = listOf(
+            """
+            local function withDefer()
+              local f = io.open("tmp.txt", "r")
+              defer if f then f:close() end
+              return f
+            end
+            """.trimIndent(),
+            """
+            local function withCallDefer(f)
+              defer f:close()
+              return f
+            end
+            """.trimIndent(),
+            """
+            local function withClosureDefer(f)
+              defer function() f:close() end
+              return f
+            end
+            """.trimIndent(),
+        )
+        for (src in samples) {
+            val strictChunk = strict(src)
+            val recovered = recovering(src)
+            assertNoDiagnostics(recovered, src)
+            val printed = printer.asCode(strictChunk)
+            assertNoDiagnostics(recovering(printed), printed)
+            val strictReparsed = strict(printed)
+            assertEquals(renderShape(strictChunk), renderShape(strictReparsed), "round-trip drift:\n$printed")
+        }
+
+        // Plain `defer` identifier/call/assignment remains untouched in all Lua versions
+        val identUsage = """
+            local defer = function(x) return x end
+            defer(1)
+            local t = {}
+            t.defer = 2
+            return defer(t.defer)
+        """.trimIndent()
+        for (version in listOf(LuaVersion.ANDROLUA_5_3, LuaVersion.LUA_5_3, LuaVersion.LUA_5_4)) {
+            val res = LuaParser(luaVersion = version, errorRecovery = true).parseWithDiagnostics(identUsage)
+            assertNoDiagnostics(res, "$version defer identifier")
+            LuaParser(luaVersion = version, errorRecovery = false).parse(identUsage)
+        }
+
+        // Standard Lua 5.3 / 5.4 still strictly reject `defer <stmt>`
+        val deferStmt = "local f = 1\ndefer if f then print(f) end"
+        for (version in listOf(LuaVersion.LUA_5_3, LuaVersion.LUA_5_4)) {
+            assertFails("Expected $version strict mode to reject defer statement") {
+                LuaParser(luaVersion = version, errorRecovery = false).parse(deferStmt)
+            }
+        }
+        val parsedDefer = strict(deferStmt)
+        assertTrue(parsedDefer.body.statements[1] is DoStatement, "defer desugars to scoped DoStatement")
     }
 
     // --- regression guards: plain statements must be untouched ---

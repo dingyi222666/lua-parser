@@ -28,8 +28,11 @@ import kotlin.test.assertTrue
 class DexRealFixtureTddTest {
 
     private companion object {
-        /** Repo-root-relative path of the demo classes.dex fixture. */
-        const val FIXTURE_RELATIVE_PATH = "tools/monaco-lsp-demo/workspace/libs/classes.dex"
+        /** Repo-root-relative candidate paths for the demo classes.dex fixture. */
+        val FIXTURE_RELATIVE_PATHS = listOf(
+            "tools/monaco-lsp-demo/workspace/libs/classes.dex",
+            "android/sample/src/main/assets/project/libs/classes.dex"
+        )
 
         /**
          * Upper bound for MUTF-8 decode diagnostics on the demo corpus; the
@@ -54,9 +57,11 @@ class DexRealFixtureTddTest {
             var dir: File? = File(System.getProperty("user.dir")).absoluteFile
             var depth = 0
             while (dir != null && depth < 6) {
-                val candidate = File(dir, FIXTURE_RELATIVE_PATH)
-                if (candidate.isFile) {
-                    return candidate
+                for (relativePath in FIXTURE_RELATIVE_PATHS) {
+                    val candidate = File(dir, relativePath)
+                    if (candidate.isFile) {
+                        return candidate
+                    }
                 }
                 dir = dir.parentFile
                 depth++

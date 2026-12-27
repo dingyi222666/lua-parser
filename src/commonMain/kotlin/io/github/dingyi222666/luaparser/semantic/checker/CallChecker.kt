@@ -2,44 +2,89 @@ package io.github.dingyi222666.luaparser.semantic.checker
 
 import io.github.dingyi222666.luaparser.semantic.binder.BinderDeclaration
 import io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult
+import io.github.dingyi222666.luaparser.semantic.binder.DeclarationId
 import io.github.dingyi222666.luaparser.semantic.binder.DeclarationKind
 import io.github.dingyi222666.luaparser.semantic.binder.ScopeId
+import io.github.dingyi222666.luaparser.semantic.comments.MethodTagSyntax
+import io.github.dingyi222666.luaparser.semantic.comments.OverloadTagSyntax
 import io.github.dingyi222666.luaparser.semantic.types.model.CallableType
 import io.github.dingyi222666.luaparser.semantic.types.model.AppliedType
 import io.github.dingyi222666.luaparser.semantic.types.model.ArrayType
+import io.github.dingyi222666.luaparser.semantic.types.model.ClassType
 import io.github.dingyi222666.luaparser.semantic.types.model.CustomType
 import io.github.dingyi222666.luaparser.semantic.types.model.FunctionParameter
 import io.github.dingyi222666.luaparser.semantic.types.model.FunctionType
 import io.github.dingyi222666.luaparser.semantic.types.model.IntersectionType
 import io.github.dingyi222666.luaparser.semantic.types.model.JavaArrayType
 import io.github.dingyi222666.luaparser.semantic.types.model.JavaClassType
+import io.github.dingyi222666.luaparser.semantic.types.model.JavaConstructorType
 import io.github.dingyi222666.luaparser.semantic.types.model.JavaInstanceType
+import io.github.dingyi222666.luaparser.semantic.types.model.JavaOverloadType
+import io.github.dingyi222666.luaparser.semantic.types.model.LiteralType
 import io.github.dingyi222666.luaparser.semantic.types.model.ModuleType
+import io.github.dingyi222666.luaparser.semantic.types.model.MultiReturnType
+import io.github.dingyi222666.luaparser.semantic.types.model.NeverType
 import io.github.dingyi222666.luaparser.semantic.types.model.OverloadedFunctionType
 import io.github.dingyi222666.luaparser.semantic.types.model.PrimitiveType
 import io.github.dingyi222666.luaparser.semantic.types.model.TableType
+import io.github.dingyi222666.luaparser.semantic.types.model.TupleType
 import io.github.dingyi222666.luaparser.semantic.types.model.Type
 import io.github.dingyi222666.luaparser.semantic.types.model.TypeParameterType
 import io.github.dingyi222666.luaparser.semantic.types.model.UnionType
 import io.github.dingyi222666.luaparser.semantic.types.model.UnknownType
 import io.github.dingyi222666.luaparser.semantic.types.model.VarargType
+import io.github.dingyi222666.luaparser.semantic.types.resolve.DocFunctionTypeSyntaxParser
 import io.github.dingyi222666.luaparser.semantic.types.resolve.TypeExpansion
+import io.github.dingyi222666.luaparser.semantic.types.resolve.TypeResolutionContext
 import io.github.dingyi222666.luaparser.semantic.types.resolve.TypeSubstitutor
+import io.github.dingyi222666.luaparser.semantic.types.resolve.intersectionTypeOf
 import io.github.dingyi222666.luaparser.semantic.types.resolve.isAssignableFrom
 import io.github.dingyi222666.luaparser.semantic.types.resolve.unionTypeOf
+import io.github.dingyi222666.luaparser.semantic.types.syntax.ArrayTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.FunctionTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.GenericTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.IdentifierObjectFieldNameSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.IndexTableTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.IntersectionTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.LiteralTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.MultiReturnTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.NamedTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.NullableTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.ObjectTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.QuotedObjectFieldNameSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.TupleTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.TypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.UnionTypeSyntax
+import io.github.dingyi222666.luaparser.semantic.types.syntax.VarargTypeSyntax
 
 class CallChecker(
     private val binder: BinderPassResult
 ) {
+    private val docFunctionTypeSyntaxParser = DocFunctionTypeSyntaxParser()
 
     fun resolveCallable(type: Type, lexicalScopeId: ScopeId, declaration: BinderDeclaration? = null): CallableResolution {
         val normalized = ValueSequence.of(type).collapseToSingle().typeAt(0)
-        val callable = asCallableType(normalized, lexicalScopeId)
+        val callable = asCallableType(normalized, lexicalScopeId, hashSetOf())
+            ?: resolveDeclarationFallbackOverloads(declaration, lexicalScopeId)
             ?: return CallableResolution(normalizedType = normalized, failureReason = CallFailureReason.NON_CALLABLE)
-        val signatures = buildList {
-            addAll(callable.callSignatures)
-            addAll(resolveOverloadSignatures(declaration))
-        }.distinct()
+        val extraOverloads = resolveOverloadSignatures(declaration)
+        val baseSignatures = callable.callSignatures
+        if (extraOverloads.isEmpty() && baseSignatures.size == 1) {
+            val single = baseSignatures.single()
+            return CallableResolution(
+                callableType = single,
+                normalizedType = normalized,
+                signatures = baseSignatures
+            )
+        }
+        val signatures = if (extraOverloads.isEmpty()) {
+            baseSignatures.distinct()
+        } else {
+            buildList(baseSignatures.size + extraOverloads.size) {
+                addAll(baseSignatures)
+                addAll(extraOverloads)
+            }.distinct()
+        }
         val finalCallable: CallableType = when (signatures.size) {
             1 -> signatures.single()
             else -> OverloadedFunctionType(signatures)
@@ -55,11 +100,20 @@ class CallChecker(
         callableType: Type,
         argumentValues: List<ValueSequence>,
         lexicalScopeId: ScopeId,
-        declaration: BinderDeclaration? = null
+        declaration: BinderDeclaration? = null,
+        preResolved: CallableResolution? = null,
+        isJavaCall: Boolean = false
     ): CallResolution {
         val argumentTypes = mutableListOf<Type>()
         argumentValues.forEach { it.appendToCallArguments(argumentTypes) }
-        return checkCall(callableType, argumentTypes, lexicalScopeId, declaration)
+        return checkCall(
+            callableType,
+            argumentTypes,
+            lexicalScopeId,
+            declaration,
+            preResolved = preResolved,
+            isJavaCall = isJavaCall
+        )
     }
 
     fun checkCall(
@@ -67,9 +121,11 @@ class CallChecker(
         argumentTypes: List<Type>,
         lexicalScopeId: ScopeId,
         declaration: BinderDeclaration? = null,
-        allowIncomplete: Boolean = false
+        allowIncomplete: Boolean = false,
+        preResolved: CallableResolution? = null,
+        isJavaCall: Boolean = false
     ): CallResolution {
-        val callableResolution = resolveCallable(callableType, lexicalScopeId, declaration)
+        val callableResolution = preResolved ?: resolveCallable(callableType, lexicalScopeId, declaration)
         if (!callableResolution.isSuccess) {
             return CallResolution(
                 callableResolution = callableResolution,
@@ -77,8 +133,47 @@ class CallChecker(
             )
         }
 
-        val compatible = callableResolution.signatures.mapIndexedNotNull { index, signature ->
-            rankSignature(instantiateGenericSignature(signature, argumentTypes), argumentTypes, index, allowIncomplete)
+        val effectiveJavaCall = isJavaCall || isJavaCallableSurface(callableResolution.normalizedType)
+        val signatures = callableResolution.signatures
+        if (signatures.size == 1) {
+            val single = signatures[0]
+            if (!isArityCompatible(single.parameters, argumentTypes.size, allowIncomplete)) {
+                return CallResolution(
+                    callableResolution = callableResolution,
+                    failureReason = CallFailureReason.NO_MATCHING_SIGNATURE
+                )
+            }
+            val candidate = rankSignature(
+                instantiateGenericSignature(single, argumentTypes),
+                argumentTypes,
+                0,
+                allowIncomplete,
+                effectiveJavaCall
+            ) ?: return CallResolution(
+                callableResolution = callableResolution,
+                failureReason = CallFailureReason.NO_MATCHING_SIGNATURE
+            )
+            return CallResolution(
+                returnType = candidate.signature.returnType,
+                callableResolution = callableResolution,
+                selectedSignature = candidate.signature,
+                failureReason = null,
+                ambiguous = false,
+                selectedSignatureIndex = 0
+            )
+        }
+
+        val compatible = signatures.mapIndexedNotNull { index, signature ->
+            if (!isArityCompatible(signature.parameters, argumentTypes.size, allowIncomplete)) {
+                return@mapIndexedNotNull null
+            }
+            rankSignature(
+                instantiateGenericSignature(signature, argumentTypes),
+                argumentTypes,
+                index,
+                allowIncomplete,
+                effectiveJavaCall
+            )
         }
         if (compatible.isEmpty()) {
             return CallResolution(
@@ -114,25 +209,38 @@ class CallChecker(
         )
     }
 
-    private fun asCallableType(type: Type, lexicalScopeId: ScopeId): CallableType? {
-        return when (val normalized = TypeExpansion.expandForSurface(type, lexicalScopeId, binder)) {
-            is CallableType -> normalized
-            is ModuleType -> moduleCallableType(normalized)
-                ?: (normalized.fields["__class"] as? JavaClassType)
-                    ?.let { asCallableType(it, lexicalScopeId) }
-            is TypeParameterType -> normalized.constraint?.let { asCallableType(it, lexicalScopeId) }
-            is UnionType -> {
-                val signatures = normalized.types.map { asCallableType(it, lexicalScopeId) ?: return null }
-                    .flatMap { it.callSignatures }
-                singleOrOverloaded(signatures)
-            }
+    private fun asCallableType(
+        type: Type,
+        lexicalScopeId: ScopeId,
+        visited: MutableSet<Type>
+    ): CallableType? {
+        if (visited.size >= MAX_CALLABLE_CHAIN_DEPTH) return null
+        val normalized = TypeExpansion.expandForSurface(type, lexicalScopeId, binder)
+        if (!visited.add(normalized)) return null
+        return try {
+            when (normalized) {
+                is CallableType -> normalized
+                is TableType -> tableCallableType(normalized, lexicalScopeId, visited)
+                is ClassType -> classCallableType(normalized, lexicalScopeId, visited)
+                is ModuleType -> moduleCallableType(normalized, lexicalScopeId, visited)
+                    ?: (normalized.fields["__class"] as? JavaClassType)
+                        ?.let { asCallableType(it, lexicalScopeId, visited) }
+                is TypeParameterType -> normalized.constraint?.let { asCallableType(it, lexicalScopeId, visited) }
+                is UnionType -> {
+                    val signatures = normalized.types.map { asCallableType(it, lexicalScopeId, visited) ?: return null }
+                        .flatMap { it.callSignatures }
+                    singleOrOverloaded(signatures)
+                }
 
-            is IntersectionType -> {
-                val signatures = normalized.types.mapNotNull { asCallableType(it, lexicalScopeId)?.callSignatures }.flatten()
-                singleOrOverloaded(signatures)
-            }
+                is IntersectionType -> {
+                    val signatures = normalized.types.mapNotNull { asCallableType(it, lexicalScopeId, visited)?.callSignatures }.flatten()
+                    singleOrOverloaded(signatures)
+                }
 
-            else -> null
+                else -> null
+            }
+        } finally {
+            visited.remove(normalized)
         }
     }
 
@@ -153,14 +261,222 @@ class CallChecker(
         return declaration.documentation?.resolvedOverloadTypes.orEmpty()
     }
 
-    private fun moduleCallableType(moduleType: ModuleType): CallableType? {
-        val callField = moduleType.fields["__call"] ?: return null
-        val callable = if (moduleType.isJavaBackedModule()) {
-            callField.withJavaCallableSurface()
-        } else {
-            callField
+    private fun resolveDeclarationFallbackOverloads(
+        declaration: BinderDeclaration?,
+        lexicalScopeId: ScopeId
+    ): CallableType? {
+        if (declaration == null) return null
+        val resolved = declaration.documentation?.resolvedOverloadTypes.orEmpty()
+        if (resolved.isNotEmpty()) {
+            return singleOrOverloaded(resolved)
         }
-        return callable as? CallableType
+        val tags = declaration.documentation?.docComment?.tags.orEmpty()
+        if (tags.isEmpty()) return null
+        val overloadTags = tags.takeWhile { it !is MethodTagSyntax }.filterIsInstance<OverloadTagSyntax>()
+        if (overloadTags.isEmpty()) return null
+        val context = TypeResolutionContext.forLexicalScope(lexicalScopeId, binder)
+        val signatures = overloadTags.mapNotNull { resolveOverloadTag(it, context) }
+        return singleOrOverloaded(signatures)
+    }
+
+    private fun tableCallableType(
+        tableType: TableType,
+        lexicalScopeId: ScopeId,
+        visited: MutableSet<Type>
+    ): CallableType? {
+        val callMember = tableType.fields["__call"] ?: tableType.methods["__call"] ?: return null
+        val resolved = asCallableType(callMember, lexicalScopeId, visited) ?: return null
+        return stripMetamethodSelfParameter(resolved)
+    }
+
+    private fun classCallableType(
+        classType: ClassType,
+        lexicalScopeId: ScopeId,
+        visited: MutableSet<Type>
+    ): CallableType? {
+        val signatures = mutableListOf<FunctionType>()
+        collectClassOverloadSignatures(classType, lexicalScopeId, hashSetOf(), signatures)
+        val callMember = classType.getAllFields()["__call"] ?: classType.getAllMethods()["__call"]
+        if (callMember != null) {
+            asCallableType(callMember, lexicalScopeId, visited)
+                ?.let(::stripMetamethodSelfParameter)
+                ?.callSignatures
+                ?.let(signatures::addAll)
+        }
+        return singleOrOverloaded(signatures.distinct())
+    }
+
+    private fun collectClassOverloadSignatures(
+        classType: ClassType,
+        lexicalScopeId: ScopeId,
+        seenClasses: MutableSet<String>,
+        out: MutableList<FunctionType>
+    ) {
+        if (!seenClasses.add(classType.name)) return
+        val classDecl = classType.declarationId
+            ?.let { binder.declarationIndex.getDeclaration(DeclarationId(it)) }
+            ?.takeIf { it.kind == DeclarationKind.CLASS && it.name == classType.name }
+            ?: TypeResolutionContext.forLexicalScope(lexicalScopeId, binder)
+                .resolveTypeReference(classType.name)
+                ?.takeIf { it.kind == DeclarationKind.CLASS }
+        if (classDecl != null) {
+            val preResolved = classDecl.documentation?.resolvedOverloadTypes.orEmpty()
+            if (preResolved.isNotEmpty()) {
+                out.addAll(preResolved)
+            } else {
+                val overloadTags = classDecl.documentation?.docComment?.tags.orEmpty()
+                    .takeWhile { it !is MethodTagSyntax }
+                    .filterIsInstance<OverloadTagSyntax>()
+                if (overloadTags.isNotEmpty()) {
+                    val context = TypeResolutionContext.forDeclaration(classDecl.id, binder)
+                    overloadTags.mapNotNullTo(out) { resolveOverloadTag(it, context) }
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            classType.superClass?.let { collectClassOverloadSignatures(it, lexicalScopeId, seenClasses, out) }
+        }
+    }
+
+    private fun moduleCallableType(
+        moduleType: ModuleType,
+        lexicalScopeId: ScopeId,
+        visited: MutableSet<Type>
+    ): CallableType? {
+        val fieldCall = moduleType.fields["__call"]
+        val methodCall = if (fieldCall == null) moduleType.methods["__call"] else null
+        val callMember = fieldCall ?: methodCall ?: return null
+        if (moduleType.isJavaBackedModule()) {
+            return callMember.withJavaCallableSurface() as? CallableType
+        }
+        val resolved = asCallableType(callMember, lexicalScopeId, visited) ?: return null
+        if (methodCall != null) {
+            return stripMetamethodSelfParameter(resolved)
+        }
+        val firstIsExplicitSelf = resolved.callSignatures.isNotEmpty() &&
+            resolved.callSignatures.all { it.parameters.firstOrNull()?.name == "self" }
+        return if (firstIsExplicitSelf) stripMetamethodSelfParameter(resolved) else resolved
+    }
+
+    /**
+     * Strip the implicit Lua metamethod receiver parameter (first non-vararg parameter such
+     * as `self`, `cls`, `t`, `_`) from a `__call` metamethod signature so call-site argument
+     * checking matches `callee(arg1, ...)` directly.
+     */
+    internal fun stripMetamethodSelfParameter(callable: CallableType): CallableType {
+        fun stripSignature(signature: FunctionType): FunctionType {
+            val first = signature.parameters.firstOrNull() ?: return signature
+            if (first.vararg) return signature
+            return FunctionType(
+                parameters = signature.parameters.drop(1),
+                returnType = signature.returnType,
+                typeParameters = signature.typeParameters
+            )
+        }
+        return when (callable) {
+            is FunctionType -> stripSignature(callable)
+            is OverloadedFunctionType -> OverloadedFunctionType(callable.callSignatures.map(::stripSignature))
+            else -> callable
+        }
+    }
+
+    private fun resolveOverloadTag(
+        overloadTag: OverloadTagSyntax,
+        context: TypeResolutionContext
+    ): FunctionType? {
+        val syntax = docFunctionTypeSyntaxParser.parseOrNull(overloadTag.signatureText) ?: return null
+        return resolveOverloadTypeSyntax(syntax, context) as? FunctionType
+    }
+
+    private fun resolveOverloadTypeSyntax(
+        syntax: TypeSyntax,
+        context: TypeResolutionContext
+    ): Type = when (syntax) {
+        is NamedTypeSyntax -> resolveOverloadNamedType(syntax.name, context)
+        is LiteralTypeSyntax -> resolveOverloadLiteralType(syntax.value)
+        is UnionTypeSyntax -> unionTypeOf(syntax.options.map { resolveOverloadTypeSyntax(it, context) })
+        is IntersectionTypeSyntax -> intersectionTypeOf(syntax.types.map { resolveOverloadTypeSyntax(it, context) })
+        is NullableTypeSyntax -> unionTypeOf(resolveOverloadTypeSyntax(syntax.innerType, context), PrimitiveType.NIL)
+        is ArrayTypeSyntax -> ArrayType(resolveOverloadTypeSyntax(syntax.elementType, context))
+        is TupleTypeSyntax -> TupleType(syntax.elements.map { resolveOverloadTypeSyntax(it, context) })
+        is VarargTypeSyntax -> VarargType(resolveOverloadTypeSyntax(syntax.elementType, context))
+        is MultiReturnTypeSyntax -> MultiReturnType(syntax.types.map { resolveOverloadTypeSyntax(it, context) })
+        is IndexTableTypeSyntax -> TableType(
+            indexSignature = TableType.IndexSignature(
+                keyType = resolveOverloadTypeSyntax(syntax.keyType, context),
+                valueType = resolveOverloadTypeSyntax(syntax.valueType, context)
+            )
+        )
+        is GenericTypeSyntax -> {
+            val baseName = (syntax.baseType as? NamedTypeSyntax)?.name
+                ?: resolveOverloadTypeSyntax(syntax.baseType, context).displayName
+            val args = syntax.arguments.map { resolveOverloadTypeSyntax(it, context) }
+            if (baseName == "table" && args.size == 2) {
+                TableType(indexSignature = TableType.IndexSignature(args[0], args[1]))
+            } else {
+                AppliedType(baseName, args)
+            }
+        }
+        is ObjectTypeSyntax -> {
+            val fields = linkedMapOf<String, Type>()
+            syntax.fields.forEach { field ->
+                val fieldName = when (val fn = field.name) {
+                    is IdentifierObjectFieldNameSyntax -> fn.value
+                    is QuotedObjectFieldNameSyntax -> fn.literal.removeSurrounding("\"").removeSurrounding("'")
+                }
+                val valueType = resolveOverloadTypeSyntax(field.type, context)
+                fields[fieldName] = if (field.optional) unionTypeOf(valueType, PrimitiveType.NIL) else valueType
+            }
+            val firstIndexer = syntax.indexers.firstOrNull()?.let { idx ->
+                TableType.IndexSignature(
+                    keyType = resolveOverloadTypeSyntax(idx.keyType, context),
+                    valueType = resolveOverloadTypeSyntax(idx.valueType, context)
+                )
+            }
+            TableType(fields = fields, indexSignature = firstIndexer)
+        }
+        is FunctionTypeSyntax -> FunctionType(
+            parameters = syntax.parameters.map { p ->
+                val base = resolveOverloadTypeSyntax(p.type, context)
+                FunctionParameter(
+                    name = p.name ?: if (p.vararg) "..." else "_",
+                    type = if (p.vararg) VarargType(base) else base,
+                    optional = p.optional,
+                    vararg = p.vararg
+                )
+            },
+            returnType = resolveOverloadTypeSyntax(syntax.returnType, context)
+        )
+        else -> UnknownType
+    }
+
+    private fun resolveOverloadNamedType(name: String, context: TypeResolutionContext): Type = when (name) {
+        "string" -> PrimitiveType.STRING
+        "number", "integer", "float" -> PrimitiveType.NUMBER
+        "boolean", "bool" -> PrimitiveType.BOOLEAN
+        "void" -> PrimitiveType.VOID
+        "nil" -> PrimitiveType.NIL
+        "function" -> PrimitiveType.FUNCTION
+        "table" -> PrimitiveType.TABLE
+        "thread" -> PrimitiveType.THREAD
+        "userdata", "lightuserdata" -> PrimitiveType.USERDATA
+        "any" -> PrimitiveType.ANY
+        "unknown" -> UnknownType
+        "never" -> NeverType
+        else -> context.resolveTypeReference(name)?.declaredType ?: CustomType(name)
+    }
+
+    private fun resolveOverloadLiteralType(value: String): Type {
+        val normalized = value.trim()
+        return when {
+            normalized == "true" -> LiteralType(true, PrimitiveType.BOOLEAN)
+            normalized == "false" -> LiteralType(false, PrimitiveType.BOOLEAN)
+            normalized == "nil" -> PrimitiveType.NIL
+            normalized.startsWith("\"") || normalized.startsWith("'") ->
+                LiteralType(normalized.removeSurrounding("\"").removeSurrounding("'"), PrimitiveType.STRING)
+            normalized.contains('.') -> LiteralType(normalized.toDoubleOrNull() ?: normalized, PrimitiveType.NUMBER)
+            else -> LiteralType(normalized.toLongOrNull() ?: normalized, PrimitiveType.NUMBER)
+        }
     }
 
     /**
@@ -175,7 +491,72 @@ class CallChecker(
      *   (→ [CallFailureReason.NO_MATCHING_SIGNATURE]).
      * - Unknown arguments remain soft through assignability and do not invent signatures.
      */
-    private fun rankSignature(signature: FunctionType, argumentTypes: List<Type>, index: Int, allowIncomplete: Boolean): Candidate? {
+    private fun isArityCompatible(
+        parameters: List<FunctionParameter>,
+        argumentCount: Int,
+        allowIncomplete: Boolean
+    ): Boolean {
+        var required = 0
+        var hasVararg = false
+        for (parameter in parameters) {
+            if (parameter.vararg) {
+                hasVararg = true
+            } else if (!parameter.optional) {
+                required++
+            }
+        }
+        if (!allowIncomplete && argumentCount < required) {
+            return false
+        }
+        if (!hasVararg && argumentCount > parameters.size) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Fallback return type for overloaded Java calls whose strict argument ranking returned
+     * [CallFailureReason.NO_MATCHING_SIGNATURE]: when at least one overload matches the call's
+     * arity and every arity-compatible overload returns the exact same concrete non-unknown type
+     * (e.g. `SQLiteDatabase.query(...)` -> `android.database.Cursor`), surface that shared type.
+     */
+    internal fun commonArityCompatibleReturnType(
+        callableResolution: CallableResolution,
+        argumentValues: List<ValueSequence>
+    ): Type? {
+        val signatures = callableResolution.signatures
+        if (signatures.size <= 1) {
+            return null
+        }
+        val argumentTypes = mutableListOf<Type>()
+        argumentValues.forEach { it.appendToCallArguments(argumentTypes) }
+        val arityCompatible = signatures.filter {
+            isArityCompatible(it.parameters, argumentTypes.size, allowIncomplete = false)
+        }
+        if (arityCompatible.isEmpty()) {
+            return null
+        }
+        val distinctReturns = arityCompatible.map { it.returnType }.distinct()
+        val common = distinctReturns.singleOrNull() ?: return null
+        return when (common) {
+            UnknownType, PrimitiveType.UNKNOWN, PrimitiveType.ANY, PrimitiveType.VOID, PrimitiveType.NIL -> null
+            else -> common
+        }
+    }
+
+    private fun isJavaCallableSurface(type: Type?): Boolean = when (type) {
+        is JavaOverloadType, is JavaConstructorType -> true
+        is ModuleType -> type.isJavaBackedModule()
+        else -> false
+    }
+
+    private fun rankSignature(
+        signature: FunctionType,
+        argumentTypes: List<Type>,
+        index: Int,
+        allowIncomplete: Boolean,
+        isJavaCall: Boolean = false
+    ): Candidate? {
         val parameters = signature.parameters
         val requiredParameters = parameters.count { !it.optional && !it.vararg }
         val hasVararg = parameters.any { it.vararg }
@@ -195,6 +576,16 @@ class CallChecker(
                 ?: parameters.lastOrNull { it.vararg }
                 ?: return null
             if (!isArgumentAssignable(parameter.type, argumentType)) {
+                if (argumentType == PrimitiveType.NIL && parameter.type.isJavaNullAssignableSlot(isJavaCall)) {
+                    // Lua `nil` maps to Java `null` for reference/array/String parameters;
+                    // rank behind precise non-null overload matches via a mild penalty.
+                    assignabilityPenalty += 2
+                    exactMismatchCount++
+                    if (parameter.vararg) {
+                        fallbackPenalty += 2
+                    }
+                    return@forEachIndexed
+                }
                 if (!isLuaTableForVarargSlot(parameter, argumentType)) {
                     return null
                 }
@@ -213,7 +604,7 @@ class CallChecker(
                 is UnionType -> 1
                 else -> 0
             }
-            if (parameter.type != argumentType) {
+            if (parameter.type !== argumentType && parameter.type != argumentType) {
                 exactMismatchCount++
             }
             if (parameter.vararg) {
@@ -432,6 +823,15 @@ class CallChecker(
     }
 
     private fun isArgumentAssignable(parameterType: Type, argumentType: Type): Boolean {
+        // Fast identity / wildcard check before deep TypeNormalizer.normalize() walks
+        // (e.g. colon-method `self` receivers bound directly to the receiver's ModuleType).
+        if (parameterType === argumentType ||
+            parameterType === UnknownType ||
+            argumentType === UnknownType ||
+            parameterType === PrimitiveType.ANY
+        ) {
+            return true
+        }
         // TypeRelations already models Java array/List/Map container assignability for
         // isAssignableFrom; keep the explicit container helper so call ranking and soft
         // recovery share the same conservative table-conversion gate (TASK-658).
@@ -469,6 +869,8 @@ class CallChecker(
     private companion object {
         /** Base penalty applied to every vararg/spread candidate (exact closed always lower). */
         const val VARARG_SPREAD_BASE_PENALTY = 100
+        /** Cycle/depth cap for chained metatable `__call` resolution. */
+        const val MAX_CALLABLE_CHAIN_DEPTH = 8
     }
 }
 

@@ -50,41 +50,93 @@ internal class SignatureHelpProvider(
     private val workspaceContext: SemanticWorkspaceContext = SemanticWorkspaceContext()
 ) {
     private val callChecker = CallChecker(binder)
+    private val importTargetCache = hashMapOf<String, Any>()
+    private val memoizedResolveImportTarget: ((String) -> io.github.dingyi222666.luaparser.semantic.WorkspaceImportedSymbol?)? =
+        workspaceContext.resolveImportTarget?.let { resolver ->
+            { target: String ->
+                val cached = importTargetCache[target]
+                if (cached != null) {
+                    if (cached === MISSING_TARGET) null
+                    else cached as io.github.dingyi222666.luaparser.semantic.WorkspaceImportedSymbol
+                } else {
+                    val resolved = resolver(target)
+                    importTargetCache[target] = resolved ?: MISSING_TARGET
+                    resolved
+                }
+            }
+        }
+
+    private data class ResolvedCallPresentation(
+        val signatures: List<SignatureInformation>,
+        val resolutionSignatures: List<FunctionType>,
+        val activeSignature: Int
+    )
+
+    // Immutable per-model cache of CallExpression -> presentation signatures & activeSignature.
+    // Only activeParameter depends on cursor position within the call's argument region.
+    private val callPresentationCache = hashMapOf<CallExpression, Any>()
 
     fun getSignatureHelpAt(position: Position): SignatureHelp? {
         val call = enclosingCallExpression(position) ?: return null
         if (!isWithinCallArguments(call, position)) {
             return null
         }
+        val presentation = resolveCallPresentation(call) ?: return null
+        val activeParameter = activeParameterIndex(call, position)
+        return SignatureHelp(
+            signatures = presentation.signatures,
+            activeSignature = presentation.activeSignature,
+            activeParameter = clampActiveParameter(
+                presentation.resolutionSignatures.getOrNull(presentation.activeSignature),
+                activeParameter
+            )
+        )
+    }
+
+    private fun resolveCallPresentation(call: CallExpression): ResolvedCallPresentation? {
+        val cached = callPresentationCache[call]
+        if (cached != null) {
+            return if (cached === NO_PRESENTATION) null else cached as ResolvedCallPresentation
+        }
+        val computed = computeCallPresentation(call)
+        callPresentationCache[call] = computed ?: NO_PRESENTATION
+        return computed
+    }
+
+    private fun computeCallPresentation(call: CallExpression): ResolvedCallPresentation? {
         val lexicalScopeId = binder.positionQueries.getScopeAt(call.range.start)?.id ?: binder.scopeGraph.rootScope.id
         val callableBase = callableBase(call)
         val declaration = evaluator.callableDeclarationAt(callableBase)
-        val callableType = evaluateCallableType(callableBase, lexicalScopeId, declaration) ?: return null
-        // Rank with CallChecker first so activeSignature uses the same signature list
-        // the checker scored (primary + @overload / OverloadedFunctionType), not a second
-        // resolve pass that could drift.
+        val (callableType, callableResolution) = resolveCallableType(callableBase, lexicalScopeId, declaration)
+            ?: return null
+        // Rank with CallChecker using the pre-resolved CallableResolution so we never
+        // re-hydrate or re-deduplicate overload sets 2-3x per call site.
         val argumentTypes = argumentTypesForResolution(call, lexicalScopeId)
-        val callResolution = resolveCallForPresentation(callableType, argumentTypes, lexicalScopeId, declaration)
+        val callResolution = resolveCallForPresentation(
+            callableType,
+            argumentTypes,
+            lexicalScopeId,
+            declaration,
+            callableResolution
+        )
         val resolutionSignatures = callResolution.callableResolution?.signatures.orEmpty()
         if (resolutionSignatures.isEmpty()) {
             return null
         }
 
         val methodName = callableMethodName(callableBase)
-        // FunctionType -> presentation signature: canonical label + per-parameter labels.
         val signatures = resolutionSignatures.map { signature ->
             SignatureInformation(
                 label = signatureHelpLabel(signature, methodName),
                 parameters = signature.parameters.map { ParameterInformation(parameterLabel(it)) }
             )
         }
-        val activeParameter = activeParameterIndex(call, position)
         val activeSignature = selectActiveSignatureIndex(resolutionSignatures, callResolution)
             .coerceIn(0, signatures.lastIndex)
-        return SignatureHelp(
+        return ResolvedCallPresentation(
             signatures = signatures,
-            activeSignature = activeSignature,
-            activeParameter = clampActiveParameter(resolutionSignatures.getOrNull(activeSignature), activeParameter)
+            resolutionSignatures = resolutionSignatures,
+            activeSignature = activeSignature
         )
     }
 
@@ -134,7 +186,7 @@ internal class SignatureHelpProvider(
         // The checker ranks complete and partial calls deterministically. Even tied candidates
         // have a best preview; show that signature rather than resetting to the entire set.
         val selection = call?.let {
-            resolveCallForPresentation(type, argumentTypesForResolution(it, scope), scope, declaration)
+            resolveCallForPresentation(type, argumentTypesForResolution(it, scope), scope, declaration, resolved)
         }
         return selection?.selectedSignature?.let { FunctionType(it.parameters, it.returnType, it.typeParameters).displayName }
             ?: callableSummary(resolved.signatures)
@@ -144,11 +196,12 @@ internal class SignatureHelpProvider(
         type: Type,
         arguments: List<Type>,
         scope: ScopeId,
-        declaration: BinderDeclaration?
+        declaration: BinderDeclaration?,
+        preResolved: io.github.dingyi222666.luaparser.semantic.checker.CallableResolution? = null
     ): CallResolution {
-        val checked = callChecker.checkCall(type, arguments, scope, declaration)
+        val checked = callChecker.checkCall(type, arguments, scope, declaration, preResolved = preResolved)
         return if (checked.selectedSignature != null) checked else
-            callChecker.checkCall(type, arguments, scope, declaration, allowIncomplete = true)
+            callChecker.checkCall(type, arguments, scope, declaration, allowIncomplete = true, preResolved = checked.callableResolution ?: preResolved)
     }
 
     /**
@@ -253,10 +306,18 @@ internal class SignatureHelpProvider(
         evaluator.callArgumentValues(call, lexicalScopeId).forEach { it.appendToCallArguments(this) }
     }
 
-    private fun evaluateCallableType(node: ExpressionNode, lexicalScopeId: ScopeId, declaration: BinderDeclaration?): Type? {
+    private fun evaluateCallableType(node: ExpressionNode, lexicalScopeId: ScopeId, declaration: BinderDeclaration?): Type? =
+        resolveCallableType(node, lexicalScopeId, declaration)?.first
+
+    private fun resolveCallableType(
+        node: ExpressionNode,
+        lexicalScopeId: ScopeId,
+        declaration: BinderDeclaration?
+    ): Pair<Type, io.github.dingyi222666.luaparser.semantic.checker.CallableResolution>? {
         val type = evaluator.evaluate(node, ExpressionTypeEvaluator.Context(lexicalScopeId))
-            .hydrateJavaProviderType(workspaceContext.resolveImportTarget)
-        return type.takeIf { callChecker.resolveCallable(it, lexicalScopeId, declaration).isSuccess }
+            .hydrateJavaProviderType(memoizedResolveImportTarget)
+        val resolved = callChecker.resolveCallable(type, lexicalScopeId, declaration)
+        return if (resolved.isSuccess) type to resolved else null
     }
 
     private fun callableBase(call: CallExpression): ExpressionNode = call.compactCallBase()
@@ -381,4 +442,9 @@ internal class SignatureHelpProvider(
 
     private fun contains(range: Range, position: Position): Boolean =
         positionLte(range.start, position) && positionLte(position, range.end)
+
+    private companion object {
+        val MISSING_TARGET = Any()
+        val NO_PRESENTATION = Any()
+    }
 }

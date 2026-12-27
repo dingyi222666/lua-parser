@@ -114,7 +114,44 @@ data class JvmWorkspaceConfiguration(
         }
     }
 
+    @Volatile
+    private var normalizedWithPrefixes: List<String>? = null
+
+    /**
+     * Fast internal variant of [reflectionClasspathEntries] for default host environment:
+     * reads only the three relevant env vars without copying the full `System.getenv()` map,
+     * and caches the discovered android.jar path validated by `platforms/` mtime.
+     */
+    internal fun reflectionClasspathEntriesFast(): List<String> {
+        val hasExplicitAndroid = !androidJar.isNullOrBlank() || !androidDex.isNullOrBlank()
+        if (classpathEntries.isEmpty() && hasExplicitAndroid) {
+            val jar = androidJar?.trim()?.takeIf(String::isNotEmpty)
+            return if (jar != null) listOf(jar) else emptyList()
+        }
+        val result = ArrayList<String>(classpathEntries.size + 2)
+        for (entry in classpathEntries) {
+            val trimmed = entry.trim()
+            if (trimmed.isNotEmpty() && trimmed !in result) {
+                result.add(trimmed)
+            }
+        }
+        val jar = androidJar?.trim()?.takeIf(String::isNotEmpty)
+        if (jar != null && jar !in result) {
+            result.add(jar)
+        }
+        if (!hasExplicitAndroid) {
+            val discovered = discoverDefaultHostAndroidJarPathCached()
+            if (discovered != null && discovered !in result) {
+                result.add(discovered)
+            }
+        }
+        return result
+    }
+
     fun normalized(defaultImportPrefixes: List<String> = JvmClassModuleProvider.DEFAULT_IMPORT_PREFIXES): JvmWorkspaceConfiguration {
+        if (normalizedWithPrefixes === defaultImportPrefixes) {
+            return this
+        }
         return copy(
             classpathEntries = classpathEntries.map(String::trim).filter(String::isNotEmpty),
             androidJar = androidJar?.trim()?.takeIf(String::isNotEmpty),
@@ -122,7 +159,7 @@ data class JvmWorkspaceConfiguration(
             classes = classes.map(String::trim).filter(String::isNotEmpty).toCollection(linkedSetOf()),
             androluaImports = androluaImports.map(String::trim).filter(String::isNotEmpty),
             importPrefixes = normalizedImportPrefixes(defaultImportPrefixes)
-        )
+        ).also { it.normalizedWithPrefixes = defaultImportPrefixes }
     }
 
     fun overlay(overrides: JvmWorkspaceConfiguration): JvmWorkspaceConfiguration {
@@ -568,6 +605,64 @@ data class JvmWorkspaceConfiguration(
             val apiLevel: Int,
             val file: File
         )
+
+        private data class CachedHostAndroidJar(
+            val androidHome: String?,
+            val androidSdkRoot: String?,
+            val userHome: String,
+            val localAppData: String?,
+            val platformsDir: File?,
+            val platformsLastModified: Long,
+            val jarFile: File?,
+            val jarPath: String?
+        )
+
+        @Volatile
+        private var cachedHostAndroidJar: CachedHostAndroidJar? = null
+
+        private fun discoverDefaultHostAndroidJarPathCached(): String? {
+            val androidHome = System.getenv(ANDROID_HOME_ENV)
+            val androidSdkRoot = System.getenv(ANDROID_SDK_ROOT_ENV)
+            val userHomeFile = defaultUserHome()
+            val userHomePath = userHomeFile.path
+            val localAppData = System.getenv(LOCAL_APPDATA_ENV)
+            val cached = cachedHostAndroidJar
+            if (cached != null &&
+                cached.androidHome == androidHome &&
+                cached.androidSdkRoot == androidSdkRoot &&
+                cached.userHome == userHomePath &&
+                cached.localAppData == localAppData
+            ) {
+                val platformsDir = cached.platformsDir
+                val jarFile = cached.jarFile
+                if (platformsDir == null) {
+                    if (cached.jarPath == null) return null
+                } else if (platformsDir.lastModified() == cached.platformsLastModified &&
+                    (jarFile == null || jarFile.isFile)
+                ) {
+                    return cached.jarPath
+                }
+            }
+            val envMap = buildMap<String, String>(3) {
+                if (androidHome != null) put(ANDROID_HOME_ENV, androidHome)
+                if (androidSdkRoot != null) put(ANDROID_SDK_ROOT_ENV, androidSdkRoot)
+                if (localAppData != null) put(LOCAL_APPDATA_ENV, localAppData)
+            }
+            val discovered = discoverReflectiveAndroidJarPath(envMap, userHomeFile, localAppData)
+            val jarFile = discovered?.let(::File)
+            val platformsDir = jarFile?.parentFile?.parentFile
+            cachedHostAndroidJar = CachedHostAndroidJar(
+                androidHome = androidHome,
+                androidSdkRoot = androidSdkRoot,
+                userHome = userHomePath,
+                localAppData = localAppData,
+                platformsDir = platformsDir,
+                platformsLastModified = platformsDir?.lastModified() ?: -1L,
+                jarFile = jarFile,
+                jarPath = discovered
+            )
+            return discovered
+        }
 
         private fun looksLikeDexImportPrefix(pathPrefix: String): Boolean {
             val trimmed = pathPrefix.trim()

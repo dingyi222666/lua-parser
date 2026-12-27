@@ -172,9 +172,29 @@ class LuaParserRecoveryTddTest {
 
     @Test
     fun rejectsOutOfScopeRecoveryBoundariesEvenWithRecoveryEnabled() {
-        assertEquals(4, intentionallyRejectedRecoveryBoundaryCases.size)
+        assertEquals(3, intentionallyRejectedRecoveryBoundaryCases.size)
 
         intentionallyRejectedRecoveryBoundaryCases.forEach(::assertIntentionallyRejectedRecoveryBoundary)
+
+        // RW-GAP-02: AndroLua array literal in plain Lua 5.3 rejects in strict mode and
+        // recovers cleanly with a version-gate diagnostic when errorRecovery is enabled.
+        val strictFailure = assertParseFails(LuaVersion.LUA_5_3, "return [1]", recovery = false)
+        assertTrue(
+            strictFailure.message.orEmpty().contains("array constructor is only supported in androlua 5.3"),
+            "Unexpected strict failure: ${strictFailure.message}"
+        )
+        val recovered = LuaParser(luaVersion = LuaVersion.LUA_5_3, errorRecovery = true)
+            .parseWithDiagnostics("return [1]")
+        assertTrue(
+            recovered.recoveryDiagnostics.any {
+                it.message.contains("array constructor is only supported in androlua 5.3")
+            },
+            "Expected array-constructor recovery diagnostic; got ${recovered.recoveryDiagnostics}"
+        )
+        assertTrue(
+            collectBadNodes(recovered.chunk).any { it is ArrayConstructorExpression },
+            "Recovered unsupported array constructor must be marked bad"
+        )
     }
 
     private fun assertSupportedRecoveryCase(case: RecoveryCase) {
@@ -612,7 +632,9 @@ class LuaParserRecoveryTddTest {
                 "CallStmt(Call(Member(Id(object).):))",
                 "CallStmt(Call(Id(print):Id(object)))"
             ),
-            badShapeFragments = listOf("Member(Id(object).)", "Call(Member(Id(object).):)")
+            badShapeFragments = listOf("Member(Id(object).)", "Call(Member(Id(object).):)"),
+            warningFragments = listOf("<name> expected"),
+            strictParseExpectation = StrictParseExpectation.CURRENTLY_ACCEPTS
         ),
         RecoveryCase(
             name = "broken colon member keeps later statement reachable",
@@ -621,7 +643,9 @@ class LuaParserRecoveryTddTest {
                 "CallStmt(Call(Member(Id(object):):))",
                 "CallStmt(Call(Id(print):Id(object)))"
             ),
-            badShapeFragments = listOf("Member(Id(object):)", "Call(Member(Id(object):):)")
+            badShapeFragments = listOf("Member(Id(object):)", "Call(Member(Id(object):):)"),
+            warningFragments = listOf("<name> expected"),
+            strictParseExpectation = StrictParseExpectation.CURRENTLY_ACCEPTS
         ),
         RecoveryCase(
             name = "broken chained member stops at the bad suffix and resumes",
@@ -630,7 +654,9 @@ class LuaParserRecoveryTddTest {
                 "CallStmt(Call(Member(Member(Id(root).child).):))",
                 "CallStmt(Call(Id(print):Id(root)))"
             ),
-            badShapeFragments = listOf("Member(Member(Id(root).child).)")
+            badShapeFragments = listOf("Member(Member(Id(root).child).)"),
+            warningFragments = listOf("<name> expected"),
+            strictParseExpectation = StrictParseExpectation.CURRENTLY_ACCEPTS
         ),
         RecoveryCase(
             name = "malformed when if cause expression is wrapped as bad call",
@@ -687,7 +713,9 @@ class LuaParserRecoveryTddTest {
                 "CallStmt(Call(Member(Id(obj).):))",
                 "CallStmt(Call(Id(print):Const(1)))"
             ),
-            badShapeFragments = listOf("Member(Id(obj).)")
+            badShapeFragments = listOf("Member(Id(obj).)"),
+            warningFragments = listOf("<name> expected"),
+            strictParseExpectation = StrictParseExpectation.CURRENTLY_ACCEPTS
         )
     )
 
@@ -973,12 +1001,6 @@ class LuaParserRecoveryTddTest {
             source = "case 1 print(1)",
             version = LuaVersion.ANDROLUA_5_3,
             rationale = "case clauses must be attached to an AndroLua switch statement"
-        ),
-        RecoveryRejectionCase(
-            name = "AndroLua array literal remains rejected in plain Lua 5.3",
-            source = "return [1]",
-            version = LuaVersion.LUA_5_3,
-            rationale = "version gating is not parser recovery"
         )
     )
 }

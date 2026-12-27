@@ -42,6 +42,7 @@ data class ClassTagSyntax(
     val name: String,
     val parentName: String? = null,
     val declaredTypeParameters: List<String> = emptyList(),
+    val attributes: List<String> = emptyList(),
     override var description: String = "",
     override val range: Range? = null
 ) : DocTagSyntax {
@@ -60,6 +61,9 @@ data class FieldTagSyntax(
     val name: String,
     val typeText: String? = null,
     val optional: Boolean = false,
+    val visibility: String? = null,
+    val isIndexed: Boolean = false,
+    val keyTypeText: String? = null,
     override var description: String = "",
     override val range: Range? = null
 ) : DocTagSyntax {
@@ -69,6 +73,8 @@ data class FieldTagSyntax(
 data class GenericParameterSyntax(
     val name: String,
     val constraintText: String? = null,
+    val defaultTypeText: String? = null,
+    val vararg: Boolean = false,
     val range: Range? = null
 )
 
@@ -106,6 +112,30 @@ data class MethodTagSyntax(
     override val range: Range? = null
 ) : DocTagSyntax {
     override val tagName: String = "method"
+}
+
+enum class CastMode {
+    REPLACE,
+    ADD,
+    REMOVE
+}
+
+data class CastTagSyntax(
+    val targetName: String,
+    val typeText: String? = null,
+    val mode: CastMode = CastMode.REPLACE,
+    override var description: String = "",
+    override val range: Range? = null
+) : DocTagSyntax {
+    override val tagName: String = "cast"
+}
+
+data class VarargTagSyntax(
+    val typeText: String? = null,
+    override var description: String = "",
+    override val range: Range? = null
+) : DocTagSyntax {
+    override val tagName: String = "vararg"
 }
 
 data class UnknownTagSyntax(

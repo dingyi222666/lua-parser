@@ -4,7 +4,6 @@ import io.github.dingyi222666.luaparser.parser.ast.visitor.ASTVisitor
 import io.github.dingyi222666.luaparser.util.parseLuaString
 import kotlin.jvm.Transient
 import kotlin.math.pow
-import kotlin.properties.Delegates
 
 private fun <T : CallExpression> T.copyCallExpressionFrom(source: CallExpression): T =
     copyCloneMetadataFrom(source).also { expression ->
@@ -59,42 +58,24 @@ class AttributeIdentifier(
  * @date: 2021/10/7 10:38
  * @description:
  **/
-class ConstantNode(
-    var constantType: TYPE = TYPE.UNKNOWN,
-    value: Any = 0
+class ConstantNode private constructor(
+    var constantType: TYPE,
+    @Transient private var _rawValue: Any,
+    private var _value: Any,
+    @Suppress("UNUSED_PARAMETER") precomputed: Boolean
 ) : ExpressionNode, ASTNode() {
 
+    constructor(
+        constantType: TYPE = TYPE.UNKNOWN,
+        value: Any = 0
+    ) : this(constantType, value, computeValue(constantType, value), precomputed = true)
 
-    private var _value: Any = 0
-
-    @delegate:Transient
-    var rawValue by Delegates.observable(
-        initialValue = Any(),
-        onChange = { _, _, newValue ->
-            _value = switchValue(newValue)
+    var rawValue: Any
+        get() = _rawValue
+        set(newValue) {
+            _rawValue = newValue
+            _value = computeValue(constantType, newValue)
         }
-    )
-
-    private fun switchValue(newValue: Any): Any {
-        return when (constantType) {
-            TYPE.INTERGER -> parseIntegerValue(newValue)
-
-            TYPE.FLOAT -> parseFloatValue(newValue)
-
-            TYPE.BOOLEAN -> {
-                newValue.toString()
-            }
-
-            TYPE.NIL -> "nil"
-
-            else -> newValue
-        }
-    }
-
-
-    init {
-        this.rawValue = value
-    }
 
     enum class TYPE {
         FLOAT, INTERGER, BOOLEAN, STRING, NIL, UNKNOWN
@@ -148,7 +129,7 @@ class ConstantNode(
     override fun toString(): String = "ConstantsNode(type=$constantType, value=$_value)"
 
     override fun clone(): ConstantNode =
-        ConstantNode(constantType = this.constantType, value = this.rawValue).copyCloneMetadataFrom(this)
+        ConstantNode(constantType, _rawValue, _value, precomputed = true).copyCloneMetadataFrom(this)
 
     override fun <T> accept(visitor: ASTVisitor<T>, value: T) {
         visitor.visitConstantNode(this, value)
@@ -176,6 +157,19 @@ class ConstantNode(
     companion object {
         val NIL = ConstantNode(value = "nil", constantType = TYPE.NIL)
 
+        internal fun precomputed(constantType: TYPE, rawValue: Any, parsedValue: Any): ConstantNode =
+            ConstantNode(constantType, rawValue, parsedValue, precomputed = true)
+
+        private fun computeValue(constantType: TYPE, newValue: Any): Any {
+            return when (constantType) {
+                TYPE.INTERGER -> parseIntegerValue(newValue)
+                TYPE.FLOAT -> parseFloatValue(newValue)
+                TYPE.BOOLEAN -> newValue.toString()
+                TYPE.NIL -> "nil"
+                else -> newValue
+            }
+        }
+
         /**
          * Classify a Lua 5.3 NUMBER lexeme as [TYPE.FLOAT] or [TYPE.INTERGER].
          *
@@ -187,37 +181,50 @@ class ConstantNode(
          *   exponent (`e`/`E`); otherwise integer.
          */
         fun typeForNumberLexeme(lexeme: CharSequence): TYPE {
-            val text = lexeme.toString()
-            if (text.isEmpty()) return TYPE.INTERGER
+            val len = lexeme.length
+            if (len == 0) return TYPE.INTERGER
 
-            val isHex = text.length >= 2 &&
-                text[0] == '0' &&
-                (text[1] == 'x' || text[1] == 'X')
+            val isHex = len >= 2 &&
+                lexeme[0] == '0' &&
+                (lexeme[1] == 'x' || lexeme[1] == 'X')
 
-            return if (isHex) {
-                if (text.indexOf('.') >= 0 ||
-                    text.indexOf('p') >= 0 ||
-                    text.indexOf('P') >= 0
-                ) {
-                    TYPE.FLOAT
-                } else {
-                    TYPE.INTERGER
+            if (isHex) {
+                for (i in 2 until len) {
+                    val c = lexeme[i]
+                    if (c == '.' || c == 'p' || c == 'P') return TYPE.FLOAT
                 }
-            } else {
-                if (text.indexOf('.') >= 0 ||
-                    text.indexOf('e') >= 0 ||
-                    text.indexOf('E') >= 0
-                ) {
-                    TYPE.FLOAT
-                } else {
-                    TYPE.INTERGER
-                }
+                return TYPE.INTERGER
             }
+            for (i in 0 until len) {
+                val c = lexeme[i]
+                if (c == '.' || c == 'e' || c == 'E') return TYPE.FLOAT
+            }
+            return TYPE.INTERGER
         }
 
         /** Build a number [ConstantNode] that keeps the raw lexeme and typed value. */
         fun fromNumberLexeme(lexeme: CharSequence): ConstantNode {
-            val text = lexeme.toString()
+            val text = if (lexeme is String) lexeme else lexeme.toString()
+            val len = text.length
+            if (len in 1..18) {
+                val first = text[0]
+                if (first in '0'..'9' && (len == 1 || (text[1] != 'x' && text[1] != 'X'))) {
+                    var acc = (first - '0').toLong()
+                    var allDigits = true
+                    for (i in 1 until len) {
+                        val c = text[i]
+                        if (c !in '0'..'9') {
+                            allDigits = false
+                            break
+                        }
+                        acc = acc * 10L + (c - '0')
+                    }
+                    if (allDigits) {
+                        val parsed: Any = if (acc <= Int.MAX_VALUE.toLong()) acc.toInt() else acc
+                        return ConstantNode(TYPE.INTERGER, text, parsed, precomputed = true)
+                    }
+                }
+            }
             return ConstantNode(typeForNumberLexeme(text), text)
         }
     }
@@ -346,6 +353,7 @@ private fun parseLuaHexFloat(text: String): Float? {
         place *= 16.0
     }
 
+    if (value == 0.0) return 0.0f
     value *= 2.0.pow(exp.toDouble())
     return value.toFloat()
 }

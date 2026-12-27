@@ -26,7 +26,10 @@ import io.github.dingyi222666.luaparser.semantic.types.model.Type
 import io.github.dingyi222666.luaparser.semantic.types.model.UnknownType
 import io.github.dingyi222666.luaparser.semantic.types.model.VarargType
 import io.github.dingyi222666.luaparser.util.putIfAbsentCompat
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
+@OptIn(ExperimentalAtomicApi::class)
 internal class WorkspaceModuleResolver(
     private val snapshot: WorkspaceSnapshot,
     private val deferDependencyGlobals: Boolean = false,
@@ -40,13 +43,74 @@ internal class WorkspaceModuleResolver(
 ) {
     private companion object { private const val COMPLETION_MODULE_NAME_LIMIT = 300 }
 
-    private val activeProviderCache = mutableMapOf<String, WorkspaceModuleGraph.ModuleProvider?>()
+    // Lock-free copy-on-write immutable map cache safe for concurrent multiplatform LSP reads.
+    private class AtomicMapCache<K, V> {
+        private val ref = AtomicReference<Map<K, V>>(emptyMap())
+
+        fun containsKey(key: K): Boolean = key in ref.load()
+
+        operator fun get(key: K): V? = ref.load()[key]
+
+        operator fun set(key: K, value: V) {
+            while (true) {
+                val current = ref.load()
+                if (current[key] === value && key in current) return
+                val updated = LinkedHashMap<K, V>(current.size + 1).apply {
+                    putAll(current)
+                    put(key, value)
+                }
+                if (ref.compareAndSet(current, updated)) return
+            }
+        }
+
+        fun getOrPut(key: K, compute: () -> V): V {
+            val current = ref.load()
+            if (key in current) {
+                @Suppress("UNCHECKED_CAST")
+                return current[key] as V
+            }
+            val computed = compute()
+            set(key, computed)
+            return computed
+        }
+    }
+
+    private val activeProviderCache = AtomicMapCache<String, WorkspaceModuleGraph.ModuleProvider?>()
     // Lazy alias index over snapshot.extraProviders (the mounted android.jar catalog is
     // thousands of entries): alias/simple-name -> provider, classes-entries preferred.
-    private var extraProviderAliasIndex: Pair<Map<String, WorkspaceModuleGraph.ModuleProvider>, Map<String, WorkspaceModuleGraph.ModuleProvider>>? = null
-    private val importedSymbolsCache = mutableMapOf<Pair<VirtualPath, Boolean>, Map<String, WorkspaceImportedSymbol>>()
-    private val sharedGlobalSymbolsCache = mutableMapOf<Pair<VirtualPath, String>, List<WorkspaceImportedSymbol>>()
-    private val sharedGlobalInFlight = mutableSetOf<String>()
+    // Built lazily with Kotlin's default SYNCHRONIZED mode for thread safety.
+    private val extraProviderAliasIndex: Pair<Map<String, WorkspaceModuleGraph.ModuleProvider>, Map<String, WorkspaceModuleGraph.ModuleProvider>> by lazy {
+        val classEntries = linkedMapOf<String, WorkspaceModuleGraph.ModuleProvider>()
+        val otherEntries = linkedMapOf<String, WorkspaceModuleGraph.ModuleProvider>()
+        fun register(index: MutableMap<String, WorkspaceModuleGraph.ModuleProvider>, key: String, provider: WorkspaceModuleGraph.ModuleProvider) {
+            if (key.isNotBlank()) index.putIfAbsentCompat(key, provider)
+        }
+        snapshot.extraProviders.forEach { (path, file) ->
+            val value = path.value
+            val moduleName = file.moduleExportSurface?.moduleType?.moduleName
+            val fallbackName = value.substringAfterLast('/').removeSuffix(".lua")
+            val provider = WorkspaceModuleGraph.ModuleProvider(
+                moduleName ?: fallbackName,
+                path,
+                WorkspaceModuleGraph.ProviderSource.EXTRA_WORKSPACE_PROVIDER
+            )
+            val index = if (value.startsWith("__jvm__/classes/")) classEntries else otherEntries
+            moduleName?.let { name ->
+                register(index, name, provider)
+                register(index, name.substringAfterLast('.').substringAfterLast('$').substringAfterLast('_'), provider)
+            }
+            val segment = value.substringAfterLast('/')
+            if (segment.endsWith(".lua")) {
+                val base = segment.removeSuffix(".lua")
+                register(index, base, provider)
+                register(index, base.substringAfterLast('$'), provider)
+            }
+        }
+        classEntries to otherEntries
+    }
+    private val importedSymbolsCache = AtomicMapCache<Pair<VirtualPath, Boolean>, Map<String, WorkspaceImportedSymbol>>()
+    private val sharedGlobalSymbolsCache = AtomicMapCache<Pair<VirtualPath, String>, List<WorkspaceImportedSymbol>>()
+    private val sharedGlobalInFlight = AtomicReference<Set<String>>(emptySet())
 
     // Index candidates, rather than evaluated types: the resolver may also serve
     // a workspace while its dependency-order analysis is still attaching files.
@@ -55,7 +119,7 @@ internal class WorkspaceModuleResolver(
         val binder: BinderPassResult,
         val context: io.github.dingyi222666.luaparser.semantic.SemanticWorkspaceContext
     ) {
-        val symbols = mutableMapOf<String?, List<WorkspaceImportedSymbol>>()
+        val symbols = AtomicMapCache<String?, List<WorkspaceImportedSymbol>>()
         // One provider revision owns derived expression types for every requested global.
         // Prevent shared-global recursion without discarding the other import configuration.
         val evaluator by lazy { ExpressionTypeEvaluator(binder, context.copy(resolveImportedSymbol = null)) }
@@ -72,7 +136,7 @@ internal class WorkspaceModuleResolver(
         }.groupBy { (root) -> root.name }
     }
 
-    private val providerGlobalDeclarations = mutableMapOf<VirtualPath, ProviderGlobalDeclarations>()
+    private val providerGlobalDeclarations = AtomicMapCache<VirtualPath, ProviderGlobalDeclarations>()
 
     private fun globalDeclarations(path: VirtualPath, binder: BinderPassResult): ProviderGlobalDeclarations {
         val context = checkNotNull(snapshot.files[path]?.semanticFile?.snapshot?.workspaceContext)
@@ -99,7 +163,7 @@ internal class WorkspaceModuleResolver(
 
     fun activeProvider(moduleName: String): WorkspaceModuleGraph.ModuleProvider? {
         if (moduleName.isBlank()) { return null }
-        if (moduleName in activeProviderCache) return activeProviderCache[moduleName]
+        if (activeProviderCache.containsKey(moduleName)) return activeProviderCache[moduleName]
         // Dotted stdlib overlay recovery (e.g. AndroLua socket.url): keep dotted module names
         // even when graph activeProviders missed or only recorded a slash alias.
         // Extra JVM providers are claimed by moduleName during graph build; if a claim was lost
@@ -160,7 +224,7 @@ internal class WorkspaceModuleResolver(
         return matches
     }
 
-    private val layoutChunkCache = mutableMapOf<String, ChunkNode?>()
+    private val layoutChunkCache = AtomicMapCache<String, ChunkNode?>()
 
     fun resolveRequire(consumerPath: VirtualPath, moduleName: String, resolutionPath: Set<VirtualPath> = emptySet()): ResolvedRequire? {
         val dependency = snapshot.graph.resolvedDependencies[consumerPath]
@@ -217,7 +281,7 @@ internal class WorkspaceModuleResolver(
         val file = fileSnapshot(providerPath) ?: return null
         val surface = file.moduleExportSurface ?: return null
         val member = surface.members.firstOrNull { it.exportPath == exportPath } ?: return null
-        val resolvedType = resolvedMemberType(file, member) ?: member.type
+        val resolvedType = resolvedMemberType(providerPath, file, member) ?: member.type
         val definitionProviderPath = when (resolvedType) {
             is ModuleType -> activeProvider(resolvedType.moduleName)?.path ?: providerPath
             else -> providerPath
@@ -245,14 +309,20 @@ internal class WorkspaceModuleResolver(
         )
     }
 
+    private fun isBuiltinOverlayProvider(providerPath: VirtualPath): Boolean =
+        providerPath in snapshot.builtinOverlay.providerModules && providerPath !in snapshot.files
+
     private fun resolvedModuleType(
         providerPath: VirtualPath,
         surface: ModuleExportSurface,
         resolutionPath: Set<VirtualPath> = emptySet()
     ): ModuleType {
+        // Builtin overlay surfaces are already fully hydrated; never touch file.semanticFile
+        // (which would trigger lazy parsing of precompiled stdlib/AndroLua files).
+        if (isBuiltinOverlayProvider(providerPath)) return surface.moduleType
         val file = fileSnapshot(providerPath) ?: return surface.moduleType
         val resolvedTypes = surface.members.mapNotNull { member ->
-            resolvedMemberType(file, member)?.let { member.exportPath to it }
+            resolvedMemberType(providerPath, file, member)?.let { member.exportPath to it }
         }.toMap()
         fun ModuleType.withResolvedExports(): ModuleType = copy(
             fields = fields.mapValues { (name, type) -> resolvedExportType(type, listOf(name), resolvedTypes) },
@@ -306,9 +376,12 @@ internal class WorkspaceModuleResolver(
     }
 
     private fun resolvedMemberType(
+        providerPath: VirtualPath,
         file: WorkspaceSnapshot.FileSnapshot,
         member: ModuleExportSurface.MemberExport
     ): Type? {
+        // Builtin overlay members are already hydrated; avoid touching lazy file.semanticFile.
+        if (isBuiltinOverlayProvider(providerPath)) return null
         val range = member.range ?: return null
         val binder = file.semanticFile?.snapshot?.binder ?: return null
         val declaration = binder.declarationIndex.declarations.asSequence()
@@ -561,15 +634,28 @@ internal class WorkspaceModuleResolver(
      */
     private fun sharedGlobalSymbol(consumerPath: VirtualPath, alias: String): WorkspaceImportedSymbol? {
         if (alias.isBlank()) { return null }
+        sharedGlobalSymbolsCache[consumerPath to alias]?.let { cached ->
+            return cached.reduceOrNull { merged, next ->
+                merged.copy(valueType = mergeWorkspaceGlobalExtension(merged.valueType, next.valueType))
+            }
+        }
         // Re-entrancy guard wraps the WHOLE scan: evaluating a candidate file's global anchor
         // can itself fall back to this lookup for the SAME alias from another defining file,
         // ping-ponging between files until the stack overflows; a throw mid-scan must not
         // leave the alias blocked for later queries. One in-flight resolution per alias.
-        if (alias in sharedGlobalInFlight) { return null }
-        sharedGlobalInFlight += alias
+        while (true) {
+            val current = sharedGlobalInFlight.load()
+            if (alias in current) { return null }
+            if (sharedGlobalInFlight.compareAndSet(current, current + alias)) break
+        }
         try {
             return computeSharedGlobalSymbol(consumerPath, alias)
-        } finally { sharedGlobalInFlight -= alias }
+        } finally {
+            while (true) {
+                val current = sharedGlobalInFlight.load()
+                if (sharedGlobalInFlight.compareAndSet(current, current - alias)) break
+            }
+        }
     }
 
     /**
@@ -779,32 +865,7 @@ internal class WorkspaceModuleResolver(
         // (import "File" / import "BigDecimal" under default or custom importPrefixes).
         // The alias index is built once per resolver: the provider catalog spans thousands
         // of entries and this lookup runs on every Java member resolution.
-        val (classIndex, otherIndex) = extraProviderAliasIndex ?: run {
-            val classEntries = linkedMapOf<String, WorkspaceModuleGraph.ModuleProvider>()
-            val otherEntries = linkedMapOf<String, WorkspaceModuleGraph.ModuleProvider>()
-            fun register(index: MutableMap<String, WorkspaceModuleGraph.ModuleProvider>, key: String, provider: WorkspaceModuleGraph.ModuleProvider) {
-                if (key.isNotBlank()) index.putIfAbsentCompat(key, provider)
-            }
-            snapshot.extraProviders.forEach { (path, file) ->
-                val value = path.value
-                val moduleName = file.moduleExportSurface?.moduleType?.moduleName
-                val provider = WorkspaceModuleGraph.ModuleProvider(moduleName ?: simpleAlias, path, WorkspaceModuleGraph.ProviderSource.EXTRA_WORKSPACE_PROVIDER)
-                val index = if (value.startsWith("__jvm__/classes/")) classEntries else otherEntries
-                moduleName?.let { name ->
-                    register(index, name, provider)
-                    register(index, name.substringAfterLast('.').substringAfterLast('$').substringAfterLast('_'), provider)
-                }
-                val segment = value.substringAfterLast('/')
-                if (segment.endsWith(".lua")) {
-                    val base = segment.removeSuffix(".lua")
-                    register(index, base, provider)
-                    register(index, base.substringAfterLast('$'), provider)
-                }
-            }
-            val pair = classEntries to otherEntries
-            extraProviderAliasIndex = pair
-            pair
-        }
+        val (classIndex, otherIndex) = extraProviderAliasIndex
         return (classIndex[alias] ?: classIndex[simpleAlias])
             ?: (otherIndex[alias] ?: otherIndex[simpleAlias])
     }

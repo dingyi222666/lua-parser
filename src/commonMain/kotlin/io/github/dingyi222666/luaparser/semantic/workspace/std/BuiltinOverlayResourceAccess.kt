@@ -8,9 +8,13 @@ package io.github.dingyi222666.luaparser.semantic.workspace.std
  * target — including the ones without classpath resource access — serves the identical overlay.
  */
 internal object BuiltinOverlayResourceAccess {
-    fun readText(resourcePath: String): String {
+    fun readTextOrNull(resourcePath: String): String? {
         val normalized = if (resourcePath.startsWith("/")) resourcePath else "/$resourcePath"
         return BuiltinOverlayResourceMirror.resources[normalized]
+    }
+
+    fun readText(resourcePath: String): String {
+        return readTextOrNull(resourcePath)
             ?: error("Builtin overlay resource not found: $resourcePath")
     }
 }

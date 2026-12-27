@@ -4,17 +4,25 @@ import io.github.dingyi222666.luaparser.parser.ast.node.ArrayConstructorExpressi
 import io.github.dingyi222666.luaparser.parser.ast.node.AttributeIdentifier
 import io.github.dingyi222666.luaparser.parser.ast.node.BaseASTNode
 import io.github.dingyi222666.luaparser.parser.ast.node.CallExpression
+import io.github.dingyi222666.luaparser.parser.ast.node.ChunkNode
+import io.github.dingyi222666.luaparser.parser.ast.node.CommentStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.ConstantNode
 import io.github.dingyi222666.luaparser.parser.ast.node.ExpressionNode
+import io.github.dingyi222666.luaparser.parser.ast.node.FunctionDeclaration
 import io.github.dingyi222666.luaparser.parser.ast.node.Identifier
 import io.github.dingyi222666.luaparser.parser.ast.node.IndexExpression
 import io.github.dingyi222666.luaparser.parser.ast.node.LocalStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.MemberExpression
 import io.github.dingyi222666.luaparser.parser.ast.node.Position
 import io.github.dingyi222666.luaparser.parser.ast.node.Range
+import io.github.dingyi222666.luaparser.parser.ast.node.ReturnStatement
 import io.github.dingyi222666.luaparser.parser.ast.node.StringCallExpression
 import io.github.dingyi222666.luaparser.parser.ast.node.TableConstructorExpression
 import io.github.dingyi222666.luaparser.parser.ast.node.TableCallExpression
+import io.github.dingyi222666.luaparser.parser.ast.node.TableKey
+import io.github.dingyi222666.luaparser.parser.ast.node.TableKeyString
+import io.github.dingyi222666.luaparser.parser.ast.node.VarargLiteral
+import io.github.dingyi222666.luaparser.parser.ast.node.safeParent
 import io.github.dingyi222666.luaparser.parser.ast.visitor.ASTVisitor
 import io.github.dingyi222666.luaparser.semantic.api.CompletionItem
 import io.github.dingyi222666.luaparser.semantic.api.CompletionItemKind
@@ -23,8 +31,23 @@ import io.github.dingyi222666.luaparser.semantic.api.SignatureHelp
 import io.github.dingyi222666.luaparser.semantic.api.Symbol
 import io.github.dingyi222666.luaparser.semantic.api.SymbolKind
 import io.github.dingyi222666.luaparser.semantic.api.TypeInfo
+import io.github.dingyi222666.luaparser.semantic.checker.ExpressionTypeEvaluator
+import io.github.dingyi222666.luaparser.semantic.checker.LuaJavaHelperKind
 import io.github.dingyi222666.luaparser.semantic.checker.LuaLayoutValueDomains
+import io.github.dingyi222666.luaparser.semantic.checker.allAluaWritableAndEventProperties
+import io.github.dingyi222666.luaparser.semantic.checker.directEnclosingCallExpression
+import io.github.dingyi222666.luaparser.semantic.checker.effectiveLuaCallArguments
+import io.github.dingyi222666.luaparser.semantic.checker.effectiveLuaCallBase
+import io.github.dingyi222666.luaparser.semantic.checker.extractCreateProxyTargets
+import io.github.dingyi222666.luaparser.semantic.checker.extractImportCallStringTargets
+import io.github.dingyi222666.luaparser.semantic.checker.flattenedLuaCallArguments
+import io.github.dingyi222666.luaparser.semantic.checker.hydrateJavaProviderType
+import io.github.dingyi222666.luaparser.semantic.checker.isLuaJavaOwnerName
+import io.github.dingyi222666.luaparser.semantic.checker.javaInstanceSurface
+import io.github.dingyi222666.luaparser.semantic.checker.stringLiteralOf
 import io.github.dingyi222666.luaparser.semantic.api.TypeInfoKind
+import io.github.dingyi222666.luaparser.semantic.comments.FieldTagSyntax
+import io.github.dingyi222666.luaparser.semantic.comments.UnknownTagSyntax
 import io.github.dingyi222666.luaparser.semantic.WorkspaceImportedSymbol
 import io.github.dingyi222666.luaparser.semantic.importedSymbolHandle
 import io.github.dingyi222666.luaparser.semantic.binder.BinderDeclaration
@@ -37,22 +60,64 @@ import io.github.dingyi222666.luaparser.semantic.binder.SymbolId
 import io.github.dingyi222666.luaparser.semantic.binder.comparePositions
 import io.github.dingyi222666.luaparser.semantic.model.DefaultSemanticModel
 import io.github.dingyi222666.luaparser.semantic.model.SemanticModel
+import io.github.dingyi222666.luaparser.semantic.model.declarationSpecificRange
+import io.github.dingyi222666.luaparser.semantic.types.model.AliasType
+import io.github.dingyi222666.luaparser.semantic.types.model.AppliedType
+import io.github.dingyi222666.luaparser.semantic.types.model.ArrayType
 import io.github.dingyi222666.luaparser.semantic.types.model.CallableType
 import io.github.dingyi222666.luaparser.semantic.types.model.ClassType
+import io.github.dingyi222666.luaparser.semantic.types.model.CustomType
+import io.github.dingyi222666.luaparser.semantic.types.model.IntersectionType
+import io.github.dingyi222666.luaparser.semantic.types.model.JavaArrayType
 import io.github.dingyi222666.luaparser.semantic.types.model.JavaClassType
 import io.github.dingyi222666.luaparser.semantic.types.model.JavaInstanceType
 import io.github.dingyi222666.luaparser.semantic.types.model.ModuleType
+import io.github.dingyi222666.luaparser.semantic.types.model.MultiReturnType
 import io.github.dingyi222666.luaparser.semantic.types.model.TableType
+import io.github.dingyi222666.luaparser.semantic.types.model.TupleType
 import io.github.dingyi222666.luaparser.semantic.types.model.Type
+import io.github.dingyi222666.luaparser.semantic.types.model.UnionType
+import io.github.dingyi222666.luaparser.semantic.types.model.UnknownType
+import io.github.dingyi222666.luaparser.semantic.types.model.VarargType
 import io.github.dingyi222666.luaparser.semantic.model.isBareWeakType
 import io.github.dingyi222666.luaparser.semantic.model.isCompletionSite
 import io.github.dingyi222666.luaparser.semantic.model.localDeclarationInitializer
 import io.github.dingyi222666.luaparser.semantic.model.toSymbolHandle
 
-class LuaWorkspaceQueryFacade(
-    private val snapshot: WorkspaceSnapshot
+class LuaWorkspaceQueryFacade private constructor(
+    private val snapshot: WorkspaceSnapshot,
+    private var prebuiltWorkspaceSymbolEntries: List<WorkspaceSymbolEntry>?
 ) {
-    private val resolver by lazy { WorkspaceModuleResolver(snapshot) }
+    constructor(snapshot: WorkspaceSnapshot) : this(snapshot, null)
+
+    /**
+     * Produces a facade for a diagnostics-only snapshot merge (same files/declarations,
+     * only diagnostics updated) while preserving any already-materialized workspace symbol
+     * index so callers do not rebuild it on background diagnostic completion.
+     */
+    internal fun withDiagnosticsOnlySnapshot(nextSnapshot: WorkspaceSnapshot): LuaWorkspaceQueryFacade =
+        LuaWorkspaceQueryFacade(nextSnapshot, prebuiltWorkspaceSymbolEntries)
+
+    private val resolver by lazy { resolveWorkspaceModuleResolver(snapshot) }
+
+    private fun resolveWorkspaceModuleResolver(snapshot: WorkspaceSnapshot): WorkspaceModuleResolver {
+        var bestResolver: WorkspaceModuleResolver? = null
+        var bestRevision = Long.MIN_VALUE
+        snapshot.files.values.forEach { fileSnapshot ->
+            val context = fileSnapshot.semanticFile?.snapshot?.workspaceContext ?: return@forEach
+            val candidate = context.workspaceResolver ?: return@forEach
+            if (context.workspaceResolverFileCount == snapshot.files.size &&
+                context.workspaceResolverGraph === snapshot.graph &&
+                context.workspaceResolverExtraProviders === snapshot.extraProviders &&
+                context.workspaceResolverBuiltinOverlay === snapshot.builtinOverlay &&
+                context.workspaceResolverRevision > bestRevision
+            ) {
+                bestResolver = candidate
+                bestRevision = context.workspaceResolverRevision
+            }
+        }
+        return bestResolver ?: WorkspaceModuleResolver(snapshot)
+    }
 
     fun diagnostics(path: VirtualPath): List<Diagnostic> {
         return snapshot.files[path]?.semanticFile?.model?.getDiagnostics().orEmpty()
@@ -89,27 +154,41 @@ class LuaWorkspaceQueryFacade(
     internal fun completionsMatching(path: VirtualPath, position: Position,
         nameFilter: ((String) -> Boolean)?): List<CompletionItem> {
         val semanticFile = snapshot.files[path]?.semanticFile
-        if (semanticFile != null) { unterminatedStringCompletions(semanticFile, position)?.let { return it } }
+        if (semanticFile != null) {
+            unterminatedStringCompletions(semanticFile, position)?.let { items ->
+                return finalizeCompletions(items)
+            }
+        }
         val model = semanticFile?.model
-        val baseCompletions = if (model is DefaultSemanticModel)
+        val baseCompletions = (if (model is DefaultSemanticModel)
             model.getCompletionsMatching(position, nameFilter)
-            else model?.getCompletionsAt(position).orEmpty().filter { nameFilter?.invoke(it.label) != false }
-        if (semanticFile == null) { return baseCompletions }
-        val memberExpression = semanticFile.nodeIndex.completionMemberAt(position) ?: return mergeCompletions(
-            baseCompletions, importCompletions(path, position, semanticFile, nameFilter)
+            else model?.getCompletionsAt(position).orEmpty().filter { nameFilter?.invoke(it.label) != false })
+            .filter { it.label.isNotBlank() }
+        if (semanticFile == null) { return finalizeCompletions(baseCompletions) }
+        val memberExpression = semanticFile.nodeIndex.completionMemberAt(position) ?: return finalizeCompletions(
+            mergeCompletions(baseCompletions, importCompletions(path, position, semanticFile, nameFilter))
         )
         // Member-context completions must not merge lexical/import free-identifier
         // candidates (Monaco demo: greeter. flooded with locals + builtins). Prefer
         // require-backed export members when available; otherwise keep model member surface.
         val workspaceMembers = workspaceMemberCompletions(path, semanticFile, memberExpression, nameFilter)
-        if (workspaceMembers.isEmpty()) { return baseCompletions }
+        if (workspaceMembers.isEmpty()) {
+            return finalizeCompletions(
+                augmentAluaJavaMemberCompletions(semanticFile, memberExpression, baseCompletions, nameFilter)
+            )
+        }
         val callableDetails = baseCompletions.filter {
             it.kind == CompletionItemKind.FUNCTION || it.kind == CompletionItemKind.METHOD
         }.associateBy(CompletionItem::label)
-        return workspaceMembers.map { item ->
-            callableDetails[item.label]?.detail?.let { item.copy(detail = it) } ?: item
-        }
+        return finalizeCompletions(
+            workspaceMembers.map { item ->
+                callableDetails[item.label]?.detail?.let { item.copy(detail = it) } ?: item
+            }
+        )
     }
+
+    private fun finalizeCompletions(items: List<CompletionItem>): List<CompletionItem> =
+        items.filter { it.label.isNotBlank() }.distinctBy(CompletionItem::label)
 
     fun signatureHelp(path: VirtualPath, position: Position): SignatureHelp? {
         return snapshot.files[path]?.semanticFile?.model?.getSignatureHelpAt(position)
@@ -119,20 +198,37 @@ class LuaWorkspaceQueryFacade(
         val semanticFile = snapshot.files[path]?.semanticFile ?: return null
         val model = semanticFile.model
         val node = semanticFile.nodeAt(position)
+        if (node is CommentStatement) {
+            return null
+        }
+        if (node !is ConstantNode && isSourcePositionBlankWhitespaceOrComment(semanticFile.source, position)) {
+            return null
+        }
         val modelSymbol = model.getSymbolAt(position)
         val memberExport = exportedMemberAt(semanticFile, path, position, node)
         val importCallLocal = importCallTargetHoverSymbol(semanticFile, path, node)
         val requireLocal = requireBackedLocalHoverSymbol(semanticFile, path, node)
-        val symbol = importRequireSymbol(path, position)
+        val isTokenNode = node is Identifier || node is ConstantNode
+        val symbol = (if (isTokenNode) importRequireSymbol(path, position) else null)
             ?: memberExport?.let(::exportSymbol)
             ?: importCallLocal
             ?: requireLocal
             ?: modelSymbol
             ?: importedSymbolAt(path, position, node, semanticFile)?.let(::importedSymbol)
-            ?: resolver.exportAt(path, position)?.let(::exportSymbol)
+            ?: (if (isTokenNode) resolver.exportAt(path, position)?.let(::exportSymbol) else null)
+        val callableDisplayName = model.getCallableHoverAt(position)?.displayName
+        // Compound / container AST nodes (FunctionDeclaration, LambdaDeclaration, BlockNode,
+        // ChunkNode, StatementNode, TableConstructorExpression, CallExpression, MemberExpression
+        // outside its identifier, BinaryExpression, IndexExpression, etc.) span keywords,
+        // punctuation, indentation, and multi-line bodies. Never synthesize a hover from a
+        // container node's type when no symbol or callable target resolved at this position.
+        val isDirectTarget = isDirectHoverTargetNode(node, model)
+        if (symbol == null && callableDisplayName == null && !isDirectTarget) {
+            return null
+        }
         val memberType = if (memberExport == null) memberReceiverType(model, node, symbol) else null
         val exportType = memberExport?.let(::exportTypeInfo)
-        val nodeType = node?.let(model::getTypeAt)
+        val nodeType = node?.takeIf { isDirectTarget }?.let(model::getTypeAt)
         // Prefer declared/inferred FunctionType/ClassType from the semantic model when the
         // binder symbol surface is still bare unknown/any (TASK-601 product lock).
         val declaredOrInferred = symbol?.let { resolved ->
@@ -159,14 +255,87 @@ class LuaWorkspaceQueryFacade(
             position = position,
             symbol = symbol,
             typeInfo = preferred,
-            callableDisplayName = model.getCallableHoverAt(position)?.displayName
+            callableDisplayName = callableDisplayName
         )
+    }
+
+    private fun isDirectHoverTargetNode(node: BaseASTNode?, model: SemanticModel): Boolean = when (node) {
+        is Identifier, is AttributeIdentifier, is VarargLiteral -> true
+        is ConstantNode -> node.constantType == ConstantNode.TYPE.STRING &&
+            directEnclosingCallExpression(node) != null &&
+            model.getTypeAt(node)?.let { info ->
+                info.kind == TypeInfoKind.FUNCTION ||
+                    info.kind == TypeInfoKind.MODULE ||
+                    info.kind == TypeInfoKind.CLASS ||
+                    info.displayName.isCallableDisplay()
+            } == true
+        else -> false
+    }
+
+    private fun isSourcePositionBlankWhitespaceOrComment(source: String, position: Position): Boolean {
+        val targetLine = position.line
+        val targetCol0 = position.column - 1
+        if (targetLine < 1 || targetCol0 < 0 || source.isEmpty()) {
+            return true
+        }
+        var currentLine = 1
+        var lineStart = 0
+        val length = source.length
+        while (currentLine < targetLine && lineStart < length) {
+            val ch = source[lineStart++]
+            if (ch == '\n') {
+                currentLine++
+            } else if (ch == '\r') {
+                if (lineStart < length && source[lineStart] == '\n') {
+                    lineStart++
+                }
+                currentLine++
+            }
+        }
+        if (currentLine != targetLine) {
+            return true
+        }
+        var lineEnd = lineStart
+        while (lineEnd < length && source[lineEnd] != '\n' && source[lineEnd] != '\r') {
+            lineEnd++
+        }
+        val targetIndex = lineStart + targetCol0
+        if (targetIndex >= lineEnd) {
+            return true
+        }
+        if (source[targetIndex].isWhitespace()) {
+            return true
+        }
+        var inQuote = '\u0000'
+        var escaped = false
+        var i = lineStart
+        while (i <= targetIndex) {
+            val ch = source[i]
+            if (inQuote != '\u0000') {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == inQuote) {
+                    inQuote = '\u0000'
+                }
+            } else {
+                if (ch == '\'' || ch == '"') {
+                    inQuote = ch
+                } else if (ch == '-' && i + 1 < lineEnd && source[i + 1] == '-') {
+                    return true
+                }
+            }
+            i++
+        }
+        return false
     }
 
     fun gotoDefinition(path: VirtualPath, position: Position): List<WorkspaceLocation> {
         val semanticFile = snapshot.files[path]?.semanticFile
         val node = semanticFile?.nodeAt(position)
         semanticFile?.let { importTargetDefinition(path, it, node) }?.let { return listOf(it) }
+        semanticFile?.let { loadlayoutPathStringDefinition(it, node) }?.let { return listOf(it) }
         val modelSymbol = semanticFile?.model?.getSymbolAt(position)
         val importedAt = semanticFile?.let { importedSymbolAt(path, position, node, it) }
         // Prefer path-scoped imported MODULE aliases over weak free-global VARIABLE symbols so
@@ -231,6 +400,8 @@ class LuaWorkspaceQueryFacade(
                 return listOf(localDeclaration)
             }
         }
+        semanticFile?.let { loadlayoutIdDefinition(it, path, position, node, memberAccess) }
+            ?.let { return listOf(it) }
         val memberExport = semanticFile?.let { navigationExportedMemberAt(it, path, position, node) }
         // The two elvis arms below were byte-identical recomputes of earlier pure-snapshot
         // reads (`importedAt`; `bindClassLocalDefinition` already returned non-null above) —
@@ -261,6 +432,7 @@ class LuaWorkspaceQueryFacade(
         val semanticFile = snapshot.files[path]?.semanticFile
         val node = semanticFile?.nodeAt(position)
         semanticFile?.let { importTargetDefinition(path, it, node) }?.let { return listOf(it) }
+        semanticFile?.let { loadlayoutPathStringDefinition(it, node) }?.let { return listOf(it) }
         val importedAt = semanticFile?.let { importedSymbolAt(path, position, node, it) }
         val symbol = semanticFile?.model?.getSymbolAt(position)
             ?: importedAt?.let(::importedSymbol)
@@ -272,6 +444,10 @@ class LuaWorkspaceQueryFacade(
         if (localDeclaration != null && symbol?.kind != SymbolKind.MODULE) {
             return listOf(localDeclaration)
         }
+
+        val memberAccess = memberAccessAt(node, position)
+        semanticFile?.let { loadlayoutIdDefinition(it, path, position, node, memberAccess) }
+            ?.let { return listOf(it) }
 
         // Prefer member-owning createProxy / bindClass provider over weak imported handles so
         // multi-interface proxy.compare lands on Comparator rather than the first interface arm.
@@ -286,6 +462,146 @@ class LuaWorkspaceQueryFacade(
         return symbol?.range?.let { listOf(WorkspaceLocation(path, it)) }.orEmpty()
     }
 
+    /**
+     * Resolves `textDocument/typeDefinition` at `(path, position)`:
+     * - User EmmyLua `@class` / `@alias` / `@enum` declarations (same-file or cross-file,
+     *   including through `ArrayType`, `UnionType`/`Optional`, `AppliedType`, `pcall`, `ipairs`,
+     *   and `setmetatable` patterns).
+     * - Workspace `ModuleType` backed by a `require`-d workspace file.
+     * - `loadlayout`-injected view IDs (jumping to the layout definition).
+     * - Returns empty gracefully for primitives, non-user/Java types, whitespace, and comments.
+     */
+    fun typeDefinition(path: VirtualPath, position: Position): List<WorkspaceLocation> {
+        val semanticFile = snapshot.files[path]?.semanticFile ?: return emptyList()
+        val node = semanticFile.nodeAt(position)
+        if (node is CommentStatement || node is ConstantNode) {
+            return emptyList()
+        }
+        if (isSourcePositionBlankWhitespaceOrComment(semanticFile.source, position)) {
+            return emptyList()
+        }
+        val memberAccess = memberAccessAt(node, position)
+        if (node !is Identifier && node !is AttributeIdentifier && memberAccess == null) {
+            return emptyList()
+        }
+
+        val locations = linkedMapOf<String, WorkspaceLocation>()
+        val evaluator = ExpressionTypeEvaluator(semanticFile.snapshot.binder, semanticFile.snapshot.workspaceContext)
+
+        if (memberAccess != null) {
+            val export = exportedMemberForExpression(semanticFile, path, memberAccess)
+                ?: providerSelfExportForExpression(semanticFile, path, memberAccess)
+            if (export != null) {
+                collectTypeDefinitionLocations(export.type, path, locations)
+            }
+            if (locations.isEmpty()) {
+                val evaluated = evaluator.evaluate(memberAccess)
+                collectTypeDefinitionLocations(evaluated, path, locations)
+            }
+            if (locations.isEmpty()) {
+                loadlayoutIdDefinition(semanticFile, path, position, node, memberAccess)
+                    ?.let { locations.putLocation(it) }
+            }
+            return locations.values.toList()
+        }
+
+        val identifier = node as? Identifier
+        val symbol = semanticFile.model.getSymbolAt(position)
+        val declaration = localDeclarationForSymbolOrIdentifier(semanticFile, symbol?.symbolId, identifier)
+
+        // 1) Require-backed local aliases (`local repo = require("mods.repo")`): jump to the
+        //    workspace module (or its attached @class if explicitly typed below).
+        val declaredType = declaration?.declaredType
+        if (declaredType != null && declaredType != UnknownType) {
+            collectTypeDefinitionLocations(declaredType, path, locations)
+        }
+
+        if (locations.isEmpty() && identifier != null) {
+            val requiredModule = resolveRequiredModuleNameForLocal(semanticFile, symbol?.symbolId, identifier)
+            if (requiredModule != null) {
+                resolveWorkspaceModuleLocation(path, requiredModule)?.let { locations.putLocation(it) }
+            }
+        }
+
+        // 2) Evaluated expression type / inferred declaration type (covers pcall, ipairs,
+        //    return-annotated calls, cross-file @class/@alias/@enum, ModuleType, etc.).
+        if (locations.isEmpty() && identifier != null) {
+            val evaluated = evaluator.evaluate(identifier)
+            collectTypeDefinitionLocations(evaluated, path, locations)
+        }
+        if (locations.isEmpty() && declaration != null) {
+            val inferred = evaluator.inferDeclarationType(declaration)
+            collectTypeDefinitionLocations(inferred, path, locations)
+        }
+
+        // 3) Lua OOP `setmetatable({}, Class)` / `setmetatable(t, { __index = Class })` /
+        //    factory calls returning `setmetatable(..., Class)` where evaluation collapsed to TableType.
+        if (locations.isEmpty() && declaration != null) {
+            collectMetatableTypeDefinitions(semanticFile, path, declaration, evaluator, locations)
+        }
+
+        // 4) `loadlayout`-injected view IDs (e.g. `titleTv` -> `id = "titleTv"` in `.aly` or inline layout).
+        if (locations.isEmpty()) {
+            loadlayoutIdDefinition(semanticFile, path, position, node, null)
+                ?.let { locations.putLocation(it) }
+        }
+
+        return locations.values.toList()
+    }
+
+    internal enum class WorkspaceRenameTargetKind {
+        WORKSPACE_EXPORT,
+        NON_RENAMABLE,
+        DEFER_TO_LOCAL
+    }
+
+    internal fun classifyRenameTarget(path: VirtualPath, position: Position): WorkspaceRenameTargetKind {
+        val semanticFile = snapshot.files[path]?.semanticFile ?: return WorkspaceRenameTargetKind.NON_RENAMABLE
+        val node = semanticFile.nodeAt(position)
+        val memberAccess = memberAccessAt(node, position)
+        if (memberAccess != null) {
+            val export = exportedMemberForExpression(semanticFile, path, memberAccess)
+                ?: providerSelfExportForExpression(semanticFile, path, memberAccess)
+                ?: resolver.exportAt(path, position)
+            if (export != null) {
+                return if (isWorkspaceUserPath(export.definitionProviderPath)) {
+                    WorkspaceRenameTargetKind.WORKSPACE_EXPORT
+                } else {
+                    WorkspaceRenameTargetKind.NON_RENAMABLE
+                }
+            }
+            val requireReceiver = resolvedRequireForNavigationReceiver(semanticFile, path, memberAccess.base)
+            if (requireReceiver != null && !isWorkspaceUserPath(requireReceiver.provider.path)) {
+                return WorkspaceRenameTargetKind.NON_RENAMABLE
+            }
+            val baseImported = importedSymbolAt(path, memberAccess.base.range.start, memberAccess.base, semanticFile)
+            if (baseImported != null && !isWorkspaceUserPath(baseImported.providerPath)) {
+                return WorkspaceRenameTargetKind.NON_RENAMABLE
+            }
+            val evaluator = ExpressionTypeEvaluator(semanticFile.snapshot.binder, semanticFile.snapshot.workspaceContext)
+            val baseType = evaluator.evaluate(memberAccess.base)
+                .hydrateJavaProviderType(semanticFile.snapshot.workspaceContext.resolveImportTarget)
+            if (containsNonRenamableExternalType(path, baseType)) {
+                return WorkspaceRenameTargetKind.NON_RENAMABLE
+            }
+            return WorkspaceRenameTargetKind.DEFER_TO_LOCAL
+        }
+        val identifier = node as? Identifier
+        if (identifier != null && identifier.safeParent is TableKeyString) {
+            val exportAtCaret = resolver.exportAt(path, position)
+            if (exportAtCaret != null &&
+                exportAtCaret.member.range == identifier.range &&
+                isWorkspaceUserPath(exportAtCaret.definitionProviderPath)
+            ) {
+                return WorkspaceRenameTargetKind.WORKSPACE_EXPORT
+            }
+        }
+        return WorkspaceRenameTargetKind.DEFER_TO_LOCAL
+    }
+
+    internal fun isWorkspaceUserPath(path: VirtualPath): Boolean =
+        path in snapshot.files && !path.value.startsWith("__")
+
     fun references(path: VirtualPath, position: Position): List<WorkspaceLocation> {
         val semanticFile = snapshot.files[path]?.semanticFile
         val node = semanticFile?.nodeAt(position)
@@ -293,9 +609,21 @@ class LuaWorkspaceQueryFacade(
             ?: semanticFile?.let { importedSymbolAt(path, position, node, it)?.let(::importedSymbol) }
         val memberAccess = memberAccessAt(node, position)
         val memberExport = semanticFile?.let { exportedMemberAt(it, path, position, node) }
+        val providerSelfExport = if (memberExport == null && memberAccess != null && semanticFile != null) {
+            providerSelfExportForExpression(semanticFile, path, memberAccess)
+        } else {
+            null
+        }
+        val directExportKey = if (memberExport == null && providerSelfExport == null && memberAccess == null &&
+            node is Identifier && node.safeParent is TableKeyString
+        ) {
+            resolver.exportAt(path, position)?.takeIf { it.member.range == node.range }
+        } else {
+            null
+        }
         // Missing require-backed export members must not invent local or provider references
         // (TASK-664 sibling missing-export isolation).
-        if (memberAccess != null && memberExport == null && semanticFile != null) {
+        if (memberAccess != null && memberExport == null && providerSelfExport == null && semanticFile != null) {
             val requireReceiver = resolvedRequireForNavigationReceiver(semanticFile, path, memberAccess.base)
             val hasExportHandle = symbol?.symbolId?.let { ModuleExportIdentity.parse(it) != null } == true
             if (requireReceiver != null && !hasExportHandle) {
@@ -308,12 +636,14 @@ class LuaWorkspaceQueryFacade(
         }
 
         val localReferences = semanticFile
-            ?.takeIf { memberExport == null && memberAccess == null }
+            ?.takeIf { memberExport == null && providerSelfExport == null && directExportKey == null && memberAccess == null }
             ?.let { localSymbolReferences(it, path, symbol) }
             ?.takeIf { it.isNotEmpty() }
         if (localReferences != null) { return localReferences }
 
         val targetHandle = memberExport?.handle
+            ?: providerSelfExport?.handle
+            ?: directExportKey?.handle
             ?: symbol?.symbolId?.takeIf { ModuleExportIdentity.parse(it) != null }
             ?: resolver.exportAt(path, position)?.handle
             ?: return if (memberAccess != null) {
@@ -327,12 +657,22 @@ class LuaWorkspaceQueryFacade(
             locations.putLocation(exportLocation(export))
         }
 
+        val targetIdentity = ModuleExportIdentity.parse(targetHandle)
+        val targetMemberName = targetIdentity?.exportPath?.lastOrNull()
+        val targetProviderPath = targetIdentity?.providerPath
         snapshot.files.values
             .mapNotNull { it.semanticFile }
             .forEach { file ->
+                val defaultModel = file.model as? DefaultSemanticModel
+                val isProviderFile = targetProviderPath != null && file.path == targetProviderPath
                 file.memberExpressions.forEach { expression ->
-                    val usage = file.model.getSymbolAt(expression.identifier.range.start)
+                    if (targetMemberName != null && expression.identifier.name != targetMemberName) {
+                        return@forEach
+                    }
+                    val usage = defaultModel?.getSymbolForNode(expression.identifier)
+                        ?: file.model.getSymbolAt(expression.identifier.range.start)
                     val workspaceExport = exportedMemberForExpression(file, file.path, expression)
+                        ?: if (isProviderFile) providerSelfExportForExpression(file, file.path, expression) else null
                     if (usage?.symbolId == targetHandle || workspaceExport?.handle == targetHandle) {
                         locations.putLocation(WorkspaceLocation(file.path, expression.identifier.range))
                     }
@@ -411,6 +751,190 @@ class LuaWorkspaceQueryFacade(
     }
 
     /**
+     * Attached EmmyLua documentation (description + `@deprecated` status) for a resolved
+     * hover symbol. Inspects non-builtin declarations in the current file or in a
+     * require-backed export provider file.
+     */
+    fun hoverDocumentation(
+        path: VirtualPath,
+        position: Position,
+        result: WorkspaceHoverResult
+    ): WorkspaceHoverDocumentation? {
+        val semanticFile = snapshot.files[path]?.semanticFile ?: return null
+        val symbol = result.symbol ?: return null
+        val declaration = resolveHoverDocumentationDeclaration(semanticFile, path, position, symbol)
+            ?: return null
+        if (declaration.origin == DeclarationOrigin.BUILTIN) return null
+        val docComment = declaration.documentation?.docComment ?: return null
+        val deprecatedTag = docComment.tags.firstOrNull { it.tagName.equals("deprecated", ignoreCase = true) }
+        val deprecatedMessage = when (deprecatedTag) {
+            is UnknownTagSyntax -> deprecatedTag.content.trim().takeIf { it.isNotBlank() }
+                ?: deprecatedTag.description.trim().takeIf { it.isNotBlank() }
+            else -> deprecatedTag?.description?.trim()?.takeIf { it.isNotBlank() }
+        }
+        val description = when {
+            declaration.origin == DeclarationOrigin.DOC_COMMENT && declaration.kind == DeclarationKind.FIELD ->
+                docComment.tags.filterIsInstance<FieldTagSyntax>()
+                    .firstOrNull { it.name == declaration.name }
+                    ?.description?.trim()?.takeIf { it.isNotBlank() }
+            else -> docComment.description.trim().takeIf { it.isNotBlank() }
+        }
+        if (description == null && deprecatedTag == null) return null
+        return WorkspaceHoverDocumentation(
+            description = description,
+            deprecated = deprecatedTag != null,
+            deprecatedMessage = deprecatedMessage
+        )
+    }
+
+    /**
+     * Completion labels at `(path, position)` whose backing declaration carries an EmmyLua
+     * `---@deprecated` tag so LSP clients can mark them with `CompletionItemTag.Deprecated`.
+     */
+    fun deprecatedCompletionLabels(path: VirtualPath, position: Position): Set<String> {
+        val semanticFile = snapshot.files[path]?.semanticFile ?: return emptySet()
+        val memberExpression = semanticFile.nodeIndex.completionMemberAt(position)
+        if (memberExpression == null) {
+            val result = linkedSetOf<String>()
+            semanticFile.snapshot.binder.declarationIndex.declarations.forEach { decl ->
+                if (decl.origin != DeclarationOrigin.BUILTIN &&
+                    decl.kind.namespace == DeclarationNamespace.VALUE &&
+                    isDeprecatedDeclaration(decl) &&
+                    isDeclarationVisibleAt(decl, position)
+                ) {
+                    result += decl.name
+                }
+            }
+            return result
+        }
+        val result = linkedSetOf<String>()
+        // 1) Require-backed module export provider declarations
+        val resolvedRequire = when (val base = memberExpression.base) {
+            is Identifier -> resolvedRequireForCompletionReceiver(semanticFile, path, base)
+            else -> resolvedRequireForExportPathRootFromExpression(semanticFile, path, base)
+                ?: resolvedRequireForCompletionReceiver(semanticFile, path, base)
+        }
+        if (resolvedRequire != null) {
+            val providerFile = snapshot.files[resolvedRequire.provider.path]?.semanticFile
+            if (providerFile != null) {
+                collectDeprecatedMemberNamesInFile(providerFile, null, result)
+            }
+        }
+        // 2) Same-file / workspace @class owned fields/methods or table members
+        val baseTypeDisplay = semanticFile.model.getTypeAt(memberExpression.base)?.displayName
+            ?.substringBefore('<')?.trim()
+        val receiverName = (memberExpression.base as? Identifier)?.name
+        collectDeprecatedMemberNamesInFile(semanticFile, baseTypeDisplay, result, receiverName)
+        if (!baseTypeDisplay.isNullOrBlank()) {
+            snapshot.files.values.forEach { fileSnapshot ->
+                val other = fileSnapshot.semanticFile ?: return@forEach
+                if (other !== semanticFile) {
+                    collectDeprecatedClassMembersInFile(other, baseTypeDisplay, result)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun resolveHoverDocumentationDeclaration(
+        semanticFile: WorkspaceSemanticFile,
+        path: VirtualPath,
+        position: Position,
+        symbol: Symbol
+    ): BinderDeclaration? {
+        localDeclarationForSymbol(semanticFile, symbol.symbolId)
+            ?.takeIf { it.origin != DeclarationOrigin.BUILTIN }
+            ?.let { return it }
+
+        val exportHandle = symbol.symbolId?.takeIf { ModuleExportIdentity.parse(it) != null }
+        if (exportHandle != null) {
+            val export = resolver.exportedMemberByHandle(exportHandle)
+            val providerFile = export?.let { snapshot.files[it.definitionProviderPath]?.semanticFile }
+            val exportRange = export?.member?.range
+            if (providerFile != null) {
+                val match = providerFile.snapshot.binder.declarationIndex.declarations.firstOrNull { decl ->
+                    decl.origin != DeclarationOrigin.BUILTIN &&
+                        (decl.name == export.member.name ||
+                            decl.name.endsWith(".${export.member.name}") ||
+                            decl.name.endsWith(":${export.member.name}")) &&
+                        (exportRange == null || decl.range == exportRange || decl.anchorNode?.range == exportRange)
+                } ?: providerFile.snapshot.binder.declarationIndex.declarations.firstOrNull { decl ->
+                    decl.origin != DeclarationOrigin.BUILTIN &&
+                        (decl.name == export.member.name ||
+                            decl.name.endsWith(".${export.member.name}") ||
+                            decl.name.endsWith(":${export.member.name}")) &&
+                        decl.documentation?.docComment != null
+                }
+                if (match != null) return match
+            }
+        }
+
+        val node = semanticFile.nodeAt(position)
+        val ident = plainIdentifier(node)
+        if (ident != null) {
+            visibleLocalValueDeclaration(semanticFile, ident.name, position)
+                ?.takeIf { it.origin != DeclarationOrigin.BUILTIN }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    private fun isDeprecatedDeclaration(declaration: BinderDeclaration): Boolean =
+        declaration.documentation?.docComment?.tags?.any {
+            it.tagName.equals("deprecated", ignoreCase = true)
+        } == true
+
+    private fun collectDeprecatedMemberNamesInFile(
+        file: WorkspaceSemanticFile,
+        className: String?,
+        out: MutableSet<String>,
+        receiverName: String? = null
+    ) {
+        if (!className.isNullOrBlank()) {
+            collectDeprecatedClassMembersInFile(file, className, out)
+        }
+        val declarations = file.snapshot.binder.declarationIndex.declarations
+        for (decl in declarations) {
+            if (decl.origin == DeclarationOrigin.BUILTIN || !isDeprecatedDeclaration(decl)) continue
+            val anchor = decl.anchorNode
+            val memberExpr = when {
+                anchor is MemberExpression -> anchor
+                anchor is Identifier -> anchor.safeParent as? MemberExpression
+                anchor is FunctionDeclaration -> anchor.identifier as? MemberExpression
+                else -> null
+            }
+            if (memberExpr != null) {
+                val baseIdent = memberExpr.base as? Identifier
+                if (receiverName == null || baseIdent?.name == receiverName) {
+                    out += memberExpr.identifier.name
+                }
+            } else if (decl.kind == DeclarationKind.FIELD || decl.kind == DeclarationKind.METHOD) {
+                if (className == null) {
+                    out += decl.name.substringAfterLast('.')
+                }
+            } else if (receiverName == null && '.' in decl.name) {
+                out += decl.name.substringAfterLast('.')
+            }
+        }
+    }
+
+    private fun collectDeprecatedClassMembersInFile(
+        file: WorkspaceSemanticFile,
+        className: String,
+        out: MutableSet<String>
+    ) {
+        val index = file.snapshot.binder.declarationIndex
+        val classDecl = index.declarations.firstOrNull {
+            it.kind == DeclarationKind.CLASS && it.name == className
+        } ?: return
+        index.getOwnedDeclarations(DeclarationOwner.Declaration(classDecl.id)).forEach { owned ->
+            if (isDeprecatedDeclaration(owned)) {
+                out += owned.name
+            }
+        }
+    }
+
+    /**
      * Workspace/symbol query surface (workspace-symbol audit, wave M):
      *
      * - The entry universe ([buildAllWorkspaceSymbolEntries]) is memoized for this facade
@@ -442,9 +966,10 @@ class LuaWorkspaceQueryFacade(
         return (prefixMatches + substringMatches).take(WORKSPACE_SYMBOL_RESULT_CAP)
     }
 
-    private val cachedWorkspaceSymbolEntries: List<WorkspaceSymbolEntry> by lazy {
-        buildAllWorkspaceSymbolEntries()
-    }
+    private val cachedWorkspaceSymbolEntries: List<WorkspaceSymbolEntry>
+        get() = prebuiltWorkspaceSymbolEntries ?: buildAllWorkspaceSymbolEntries().also {
+            prebuiltWorkspaceSymbolEntries = it
+        }
 
     private fun buildAllWorkspaceSymbolEntries(): List<WorkspaceSymbolEntry> {
         // extraProvider symbol entries are kept only for actually indexed providers: paths
@@ -464,9 +989,17 @@ class LuaWorkspaceQueryFacade(
                 addAll(fileSymbolEntries(path, file))
             }
         }
-        // Same key shape as workspaceSymbolEntryKey + the container suffix.
-        return entries
-            .distinctBy { entry -> workspaceSymbolEntryKey(entry, ":${entry.containerName.orEmpty()}") }
+        // Deduplicate by (path, name, start line, start column) so `function M.foo()`
+        // does not emit duplicate entries across AST declarations and module exports.
+        val deduped = linkedMapOf<String, WorkspaceSymbolEntry>()
+        entries.forEach { entry ->
+            val key = workspaceSymbolEntryKey(entry)
+            val existing = deduped[key]
+            if (existing == null || symbolKindRank(entry.kind) < symbolKindRank(existing.kind)) {
+                deduped[key] = entry
+            }
+        }
+        return deduped.values
             .sortedWith(compareBy<WorkspaceSymbolEntry>({ it.name }, { it.path.value }, { it.range.start.line }, { it.range.start.column }))
     }
 
@@ -598,8 +1131,23 @@ class LuaWorkspaceQueryFacade(
         if (declarations.isEmpty()) { return exports }
         val byName = linkedMapOf<String, WorkspaceDocumentSymbol>()
         declarations.forEach { byName[it.name] = it }
+        val nestedDeclKeys = linkedSetOf<String>()
+        fun collectNestedKeys(nodes: List<WorkspaceDocumentSymbol>) {
+            nodes.forEach { node ->
+                node.children.forEach { child ->
+                    nestedDeclKeys += "${child.name}:${child.range.start.line}"
+                }
+                collectNestedKeys(node.children)
+            }
+        }
+        collectNestedKeys(declarations)
 
         exports.forEach { export ->
+            // Skip root export when the exact same declaration (same name & start line) is
+            // already represented as a child of a class/module root declaration.
+            if (export.children.isEmpty() && "${export.name}:${export.range.start.line}" in nestedDeclKeys) {
+                return@forEach
+            }
             val existing = byName[export.name]
             byName[export.name] = if (existing == null) export else existing.copy(
                 kind = preferredDocumentSymbolKind(existing.kind, export.kind),
@@ -611,12 +1159,19 @@ class LuaWorkspaceQueryFacade(
             .sortedWith(positionOrder(WorkspaceDocumentSymbol::range, WorkspaceDocumentSymbol::name))
     }
 
-    // Highest-priority kind first; shared by every document/workspace-symbol kind merge.
-    private val symbolKindRank = listOf(
-        SymbolKind.MODULE, SymbolKind.CLASS, SymbolKind.METHOD, SymbolKind.FUNCTION,
-        SymbolKind.FIELD, SymbolKind.TYPE_ALIAS, SymbolKind.LOCAL, SymbolKind.VARIABLE,
-        SymbolKind.PARAMETER, SymbolKind.UNKNOWN
-    )
+    // Highest-priority kind first; O(1) rank lookup shared by every document/workspace-symbol kind merge.
+    private fun symbolKindRank(kind: SymbolKind): Int = when (kind) {
+        SymbolKind.MODULE -> 0
+        SymbolKind.CLASS -> 1
+        SymbolKind.METHOD -> 2
+        SymbolKind.FUNCTION -> 3
+        SymbolKind.FIELD -> 4
+        SymbolKind.TYPE_ALIAS -> 5
+        SymbolKind.LOCAL -> 6
+        SymbolKind.VARIABLE -> 7
+        SymbolKind.PARAMETER -> 8
+        SymbolKind.UNKNOWN -> 9
+    }
 
     /** Deterministic (line, column, name) order shared by export-tree and merged-root sorting. */
     private fun <T> positionOrder(range: (T) -> Range?, name: (T) -> String): Comparator<T> =
@@ -626,7 +1181,7 @@ class LuaWorkspaceQueryFacade(
     private fun String.isCallableDisplay(): Boolean = contains("fun(") || contains("fun<")
 
     private fun preferredDocumentSymbolKind(left: SymbolKind, right: SymbolKind): SymbolKind =
-        listOf(left, right).minBy { symbolKindRank.indexOf(it).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE }
+        if (symbolKindRank(left) <= symbolKindRank(right)) left else right
 
     private fun isNavigableDocumentSymbolDeclaration(declaration: BinderDeclaration): Boolean =
         declaration.name.isNotBlank() && declaration.range != null &&
@@ -663,9 +1218,9 @@ class LuaWorkspaceQueryFacade(
         return declarationsById[ownerId]?.name?.takeIf { it.isNotBlank() }
     }
 
-    /** Dedup key "path:name:kind:line:column" (plus the optional container suffix). */
+    /** Dedup key "path:name:line:column" (plus optional suffix). */
     private fun workspaceSymbolEntryKey(entry: WorkspaceSymbolEntry, containerSuffix: String = ""): String =
-        "${entry.path.value}:${entry.name}:${entry.kind.name}:${entry.range.start.line}:${entry.range.start.column}$containerSuffix"
+        "${entry.path.value}:${entry.name}:${entry.range.start.line}:${entry.range.start.column}$containerSuffix"
 
     private fun DeclarationKind.toWorkspaceSymbolKind(): SymbolKind = when (this) {
         DeclarationKind.LOCAL, DeclarationKind.GLOBAL -> SymbolKind.VARIABLE
@@ -981,12 +1536,14 @@ class LuaWorkspaceQueryFacade(
         name: String,
         symbolId: String?
     ) {
-        semanticFile.identifiers.asSequence()
-            .filter { it.name == name }
-            .forEach { identifier ->
-                val usage = semanticFile.model.getSymbolAt(identifier.range.start) ?: return@forEach
-                if (usage.symbolId == symbolId) { putLocation(WorkspaceLocation(path, identifier.range)) }
-            }
+        val defaultModel = semanticFile.model as? DefaultSemanticModel
+        semanticFile.identifiers.forEach { identifier ->
+            if (identifier.name != name) return@forEach
+            val usage = defaultModel?.getSymbolForNode(identifier)
+                ?: semanticFile.model.getSymbolAt(identifier.range.start)
+                ?: return@forEach
+            if (usage.symbolId == symbolId) { putLocation(WorkspaceLocation(path, identifier.range)) }
+        }
     }
 
     private fun declarationReferenceLocation(
@@ -1049,11 +1606,169 @@ class LuaWorkspaceQueryFacade(
         return WorkspaceLocation(imported.providerPath, syntheticModuleRange(imported.alias))
     }
 
+    /**
+     * Goto-definition on the layout path string inside `loadlayout("layout/main_home")`:
+     * navigates directly to the `.aly` workspace file.
+     */
+    private fun loadlayoutPathStringDefinition(
+        semanticFile: WorkspaceSemanticFile,
+        node: BaseASTNode?
+    ): WorkspaceLocation? {
+        val constant = node as? ConstantNode ?: return null
+        if (constant.constantType != ConstantNode.TYPE.STRING) return null
+        val call = enclosingCallExpression(constant) ?: return null
+        val callee = effectiveLuaCallBase(call) as? Identifier ?: return null
+        if (callee.name !in LOADLAYOUT_FAMILY_NAMES) return null
+        val firstArg = effectiveLuaCallArguments(call).firstOrNull() ?: return null
+        if (firstArg !== constant && !isSameStringLiteral(firstArg, constant)) return null
+        val layoutPath = constant.stringOf()
+        val alyPath = resolveLayoutFilePath(layoutPath) ?: return null
+        return WorkspaceLocation(alyPath, syntheticModuleRange(layoutPath))
+    }
+
+    /**
+     * Goto-definition for AndroLua `loadlayout` view IDs (`.lua` <-> `.aly` and inline layouts):
+     * - Free global ID (`titleTv.text = ...` from `loadlayout("layout/main_home")` or `loadlayout(tbl, nil)`)
+     * - Named sink table ID (`holder.itemTitle` from `loadlayout("layout/item_card", holder)`)
+     * - Indexed element sink ID (`_pageids[1].pager` from `loadlayout("layout/page_item", _pageids[i])`)
+     * Navigates directly to the `id = "<name>"` entry in the `.aly` file (or inline layout table).
+     */
+    private fun loadlayoutIdDefinition(
+        semanticFile: WorkspaceSemanticFile,
+        path: VirtualPath,
+        position: Position,
+        node: BaseASTNode?,
+        memberAccess: MemberExpression?
+    ): WorkspaceLocation? {
+        val targetIdName: String
+        val requiredNamedSink: String?
+        val requiredElementsSink: String?
+        if (memberAccess != null) {
+            targetIdName = memberAccess.identifier.name.takeIf { it.isNotBlank() } ?: return null
+            when (val base = memberAccess.base) {
+                is Identifier -> {
+                    requiredNamedSink = base.name
+                    requiredElementsSink = null
+                }
+                is IndexExpression -> {
+                    val baseId = base.base as? Identifier ?: return null
+                    requiredNamedSink = null
+                    requiredElementsSink = baseId.name
+                }
+                else -> return null
+            }
+        } else {
+            val ident = plainIdentifier(node) ?: return null
+            // Never override a real file-local non-builtin binding.
+            val localDecl = visibleLocalValueDeclaration(semanticFile, ident.name, position)
+            if (localDecl != null && localDecl.origin != DeclarationOrigin.BUILTIN) return null
+            targetIdName = ident.name
+            requiredNamedSink = null
+            requiredElementsSink = null
+        }
+
+        val calls = semanticFile.snapshot.binder.scopeGraph.calls
+        for (call in calls) {
+            val parent = call.safeParent as? CallExpression
+            if (parent?.base === call && (call is StringCallExpression || call is TableCallExpression)) continue
+            val callee = effectiveLuaCallBase(call) as? Identifier ?: continue
+            if (callee.name !in LOADLAYOUT_FAMILY_NAMES) continue
+            val args = effectiveLuaCallArguments(call)
+            val second = args.getOrNull(1)
+            val sinkMatches = when {
+                requiredNamedSink != null ->
+                    second is Identifier && second.name == requiredNamedSink
+                requiredElementsSink != null ->
+                    second is IndexExpression && (second.base as? Identifier)?.name == requiredElementsSink
+                else ->
+                    second == null || (second is ConstantNode && second.constantType == ConstantNode.TYPE.NIL)
+            }
+            if (!sinkMatches) continue
+
+            val (layoutPath, rootTable) = resolveLoadlayoutSourceTable(semanticFile, path, args.firstOrNull())
+                ?: continue
+            val idRange = findLayoutIdRange(rootTable, targetIdName) ?: continue
+            return WorkspaceLocation(layoutPath, idRange)
+        }
+        return null
+    }
+
+    private fun resolveLoadlayoutSourceTable(
+        semanticFile: WorkspaceSemanticFile,
+        currentPath: VirtualPath,
+        sourceArg: ExpressionNode?
+    ): Pair<VirtualPath, TableConstructorExpression>? = when (sourceArg) {
+        is TableConstructorExpression -> currentPath to sourceArg
+        is Identifier -> {
+            val decl = visibleLocalValueDeclaration(semanticFile, sourceArg.name, sourceArg.range.start)
+            val init = decl?.let(::localInitializerExpression) as? TableConstructorExpression
+            init?.let { currentPath to it }
+        }
+        is ConstantNode -> {
+            val layoutPath = stringLiteralOf(sourceArg) ?: return null
+            val alyPath = resolveLayoutFilePath(layoutPath) ?: return null
+            val chunk = snapshot.files[alyPath]?.semanticFile?.chunk
+                ?: resolver.workspaceLayoutChunk(layoutPath)
+                ?: return null
+            val table = topLevelLayoutTable(chunk) ?: return null
+            alyPath to table
+        }
+        else -> null
+    }
+
+    private fun resolveLayoutFilePath(layoutPath: String): VirtualPath? {
+        val moduleName = layoutPath.trim().removeSuffix(".aly")
+        if (moduleName.isEmpty()) return null
+        val relative = "$moduleName.aly"
+        val suffix = "/$relative"
+        (snapshot.files.keys.asSequence() + snapshot.extraProviders.keys.asSequence())
+            .firstOrNull { it.value == relative || it.value.endsWith(suffix) }
+            ?.let { return it }
+        resolver.activeProvider(moduleName.replace('/', '.'))
+            ?.takeIf { it.path.value.endsWith(".aly") }
+            ?.let { return it.path }
+        return null
+    }
+
+    private fun topLevelLayoutTable(chunk: ChunkNode): TableConstructorExpression? =
+        (chunk.body.returnStatement
+            ?: chunk.body.statements.filterIsInstance<ReturnStatement>().firstOrNull())
+            ?.arguments?.filterIsInstance<TableConstructorExpression>()?.firstOrNull()
+
+    private fun findLayoutIdRange(root: TableConstructorExpression, idName: String): Range? {
+        val pending = ArrayDeque<TableConstructorExpression>()
+        val visited = mutableSetOf<TableConstructorExpression>()
+        pending.addLast(root)
+        while (pending.isNotEmpty()) {
+            val table = pending.removeLast()
+            if (!visited.add(table)) continue
+            for (field in table.fields) {
+                val keyName = when (field) {
+                    is TableKeyString -> (field.key as? Identifier)?.name ?: stringLiteralOf(field.key)
+                    else -> stringLiteralOf(field.key) ?: (field.key as? Identifier)?.name
+                }
+                if (keyName == "id" && stringLiteralOf(field.value) == idName) {
+                    return field.range
+                }
+            }
+            for (i in table.fields.lastIndex downTo 0) {
+                when (val value = table.fields[i].value) {
+                    is TableConstructorExpression -> pending.addLast(value)
+                    is CallExpression -> {
+                        effectiveLuaCallArguments(value)
+                            .filterIsInstance<TableConstructorExpression>()
+                            .asReversed()
+                            .forEach(pending::addLast)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        return null
+    }
+
     /** The expression's string-literal value when it is a STRING-typed [ConstantNode]. */
-    private fun stringConstantOf(expression: BaseASTNode?): String? =
-        (expression as? ConstantNode)
-            ?.takeIf { it.constantType == ConstantNode.TYPE.STRING }
-            ?.stringOf()
+    private fun stringConstantOf(expression: BaseASTNode?): String? = stringLiteralOf(expression)
 
     private fun isSameStringLiteral(expression: ExpressionNode, constant: ConstantNode): Boolean {
         val other = expression as? ConstantNode ?: return false
@@ -1098,20 +1813,7 @@ class LuaWorkspaceQueryFacade(
         return match
     }
 
-    private fun callArguments(call: CallExpression): List<ExpressionNode> {
-        // Flatten nested string/table-call bases so outer CallExpression(import "X") and
-        // the nested StringCallExpression both surface the string argument. String/Table
-        // calls recurse into any base; plain calls only into nested string/table bases.
-        return buildList {
-            fun appendFrom(expression: ExpressionNode) {
-                if (expression !is CallExpression) return
-                if (expression is StringCallExpression || expression is TableCallExpression) appendFrom(expression.base)
-                else (expression.base as? StringCallExpression ?: expression.base as? TableCallExpression)?.let(::appendFrom)
-                addAll(expression.arguments)
-            }
-            appendFrom(call)
-        }
-    }
+    private fun callArguments(call: CallExpression): List<ExpressionNode> = flattenedLuaCallArguments(call)
 
     private fun effectiveCallBase(call: CallExpression): ExpressionNode {
         // Flatten StringCall bases so require "mod" / import "mod" surface their callee.
@@ -1248,6 +1950,64 @@ class LuaWorkspaceQueryFacade(
     /** Dedup key for reference/highlight locations: "path:line:column". */
     private fun MutableMap<String, WorkspaceLocation>.putLocation(location: WorkspaceLocation) {
         put("${location.path.value}:${location.range.start.line}:${location.range.start.column}", location)
+    }
+
+    private fun augmentAluaJavaMemberCompletions(
+        semanticFile: WorkspaceSemanticFile,
+        memberExpression: MemberExpression,
+        baseCompletions: List<CompletionItem>,
+        nameFilter: ((String) -> Boolean)?
+    ): List<CompletionItem> {
+        // Colon sites are method call sites only; never add field/property sugar there.
+        if (memberExpression.indexer == ":") {
+            return baseCompletions
+        }
+        val instanceType = resolveJavaInstanceReceiverForCompletion(semanticFile, memberExpression)
+            ?: return baseCompletions
+        val extras = instanceType.allAluaWritableAndEventProperties()
+        if (extras.isEmpty()) {
+            return baseCompletions
+        }
+        val existingLabels = baseCompletions.mapTo(hashSetOf()) { it.label }
+        val additions = mutableListOf<CompletionItem>()
+        var index = baseCompletions.size
+        for (property in extras) {
+            if (property.name in existingLabels) continue
+            if (nameFilter?.invoke(property.name) == false) continue
+            existingLabels += property.name
+            val detail = property.valueType.displayName
+            additions += CompletionItem(
+                label = property.name,
+                kind = CompletionItemKind.FIELD,
+                detail = detail,
+                insertText = property.name,
+                sortText = "0:${(index++).toString().padStart(4, '0')}:${property.name}"
+            )
+        }
+        if (additions.isEmpty()) {
+            return baseCompletions
+        }
+        return (baseCompletions + additions).sortedBy { it.sortText ?: it.label }
+    }
+
+    private fun resolveJavaInstanceReceiverForCompletion(
+        semanticFile: WorkspaceSemanticFile,
+        memberExpression: MemberExpression
+    ): JavaInstanceType? {
+        val rawDisplay = semanticFile.model.getTypeAt(memberExpression.base)?.displayName
+        val baseClassName = rawDisplay?.substringBefore('<')?.trim()
+        if (!baseClassName.isNullOrBlank() && '.' in baseClassName && !baseClassName.endsWith("[]")) {
+            val imported = resolver.importTargetSymbol(baseClassName)
+            val surface = imported?.moduleType?.javaInstanceSurface() as? JavaInstanceType
+            if (surface != null && surface.allInstanceMembers().isNotEmpty()) {
+                return surface
+            }
+        }
+        val context = semanticFile.snapshot.workspaceContext
+        val evaluated = ExpressionTypeEvaluator(semanticFile.snapshot.binder, context)
+            .evaluate(memberExpression.base)
+            .hydrateJavaProviderType(context.resolveImportTarget)
+        return evaluated as? JavaInstanceType
     }
 
     private fun workspaceMemberCompletions(
@@ -1501,15 +2261,8 @@ class LuaWorkspaceQueryFacade(
         return imported.moduleType.moduleName.takeIf { it.isNotBlank() }
     }
 
-    private fun importCallStringTargets(call: CallExpression): List<String> {
-        val firstArgument = callArguments(call).firstOrNull()
-        return when (firstArgument) {
-            is ConstantNode -> stringConstantOf(firstArgument)?.let(::listOf).orEmpty()
-            is ArrayConstructorExpression -> firstArgument.values.mapNotNull(::stringConstantOf)
-            is TableConstructorExpression -> firstArgument.fields.mapNotNull { stringConstantOf(it.value) }
-            else -> emptyList()
-        }
-    }
+    private fun importCallStringTargets(call: CallExpression): List<String> =
+        extractImportCallStringTargets(call, requireSingleArgument = false)
 
     private fun importCallTargetHoverSymbol(
         semanticFile: WorkspaceSemanticFile, path: VirtualPath, node: BaseASTNode?
@@ -1629,12 +2382,18 @@ class LuaWorkspaceQueryFacade(
         call: CallExpression,
         preferredMemberName: String? = null
     ): String? {
-        if (!isLuaJavaClassLoadCallee(semanticFile, effectiveCallBase(call))) { return null }
-        val targets = luaJavaClassLoadTargets(semanticFile, call)
+        val helperKind = classifyLuaJavaClassLoadCallee(semanticFile, effectiveCallBase(call)) ?: return null
+        val targets = if (helperKind == LuaJavaHelperKind.CREATE_PROXY) {
+            extractCreateProxyTargets(call, flattened = true)
+        } else {
+            importCallStringTargets(call)
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+        }
         if (targets.isEmpty()) { return null }
         // Multi-interface createProxy: prefer the interface branch that actually declares the
         // accessed member (proxy.compare -> Comparator, not the first Runnable arm).
-        if (!preferredMemberName.isNullOrBlank() && isCreateProxyCallBase(semanticFile, effectiveCallBase(call))) {
+        if (!preferredMemberName.isNullOrBlank() && helperKind == LuaJavaHelperKind.CREATE_PROXY) {
             targets.firstOrNull { target ->
                 javaProviderExposesMember(target, preferredMemberName)
             }?.let { return it }
@@ -1642,58 +2401,43 @@ class LuaWorkspaceQueryFacade(
         return targets.firstOrNull()
     }
 
-    private fun luaJavaClassLoadTargets(
-        semanticFile: WorkspaceSemanticFile,
-        call: CallExpression
-    ): List<String> {
-        // Precondition: the only caller (luaJavaClassLoadTarget) has already verified
-        // isLuaJavaClassLoadCallee(effectiveCallBase(call)) — do not re-walk the callee.
-        return if (isCreateProxyCallBase(semanticFile, effectiveCallBase(call))) {
-            createProxyInterfaceTargets(call)
-        } else {
-            importCallStringTargets(call)
-                .map(String::trim)
-                .filter(String::isNotEmpty)
-        }
-    }
-
-    private fun createProxyInterfaceTargets(call: CallExpression): List<String> {
-        val targets = mutableListOf<String>()
-        for (argument in callArguments(call)) {
-            val value = stringConstantOf(argument) ?: break
-            targets += value.split(',').map(String::trim).filter(String::isNotEmpty)
-        }
-        return targets
-    }
-
     /**
-     * Shared LuaJava helper-call base detection: `luajava.<helper>` (or `LuaJava.<helper>`),
-     * or a bare identifier that is either an unresolved/builtin helper name or a local alias
-     * whose initializer resolves to the same helper. [isCreateProxyCallBase] and
-     * [isLuaJavaClassLoadCallee] differ only in the helper name(s) they accept.
+     * Single-pass LuaJava class-load callee classification backed by [LuaJavaHelperKind]:
+     * matches `luajava.<helper>` / `LuaJava.<helper>`, bare builtins, or local aliases.
      */
-    private fun isLuaJavaHelperCallBase(
-        semanticFile: WorkspaceSemanticFile, expression: ExpressionNode, helperName: String
-    ): Boolean {
-        return when (expression) {
-            is MemberExpression ->
-                expression.identifier.name == helperName && isLuaJavaOwnerIdentifier(expression.base)
-            is Identifier -> {
-                if (expression.name != helperName) { return false }
-                // Bare helper or local alias of luajava.<helper>.
-                val declaration = visibleLocalValueDeclaration(semanticFile, expression.name, expression.range.start)
-                declaration == null || declaration.origin == DeclarationOrigin.BUILTIN ||
-                    declarationResolvesToLuaJavaHelper(semanticFile, declaration, helperName)
-            }
-            else -> false
-        }
-    }
-
-    private fun isCreateProxyCallBase(
+    private fun classifyLuaJavaClassLoadCallee(
         semanticFile: WorkspaceSemanticFile,
         expression: ExpressionNode
-    ): Boolean {
-        return isLuaJavaHelperCallBase(semanticFile, expression, "createProxy")
+    ): LuaJavaHelperKind? {
+        return when (expression) {
+            is MemberExpression -> {
+                val kind = LuaJavaHelperKind.fromName(expression.identifier.name)
+                    ?.takeIf { it.isClassLoadHelper } ?: return null
+                val owner = expression.base as? Identifier ?: return null
+                if (isLuaJavaOwnerName(owner.name, allowCapitalizedAlias = true)) kind else null
+            }
+            is Identifier -> {
+                val kind = LuaJavaHelperKind.fromName(expression.name)
+                    ?.takeIf { it.isClassLoadHelper } ?: return null
+                val declaration = visibleLocalValueDeclaration(semanticFile, expression.name, expression.range.start)
+                if (declaration == null || declaration.origin == DeclarationOrigin.BUILTIN) {
+                    kind
+                } else {
+                    val initializer = requireInitializerForLocal(declaration) ?: return null
+                    when (val base = effectiveCallBase(initializer)) {
+                        is MemberExpression -> {
+                            val owner = base.base as? Identifier
+                            if (base.identifier.name == kind.helperName &&
+                                owner != null && isLuaJavaOwnerName(owner.name, allowCapitalizedAlias = true)
+                            ) kind else null
+                        }
+                        is Identifier -> if (base.name == kind.helperName) kind else null
+                        else -> null
+                    }
+                }
+            }
+            else -> null
+        }
     }
 
     private fun javaProviderExposesMember(target: String, memberName: String): Boolean {
@@ -1711,37 +2455,10 @@ class LuaWorkspaceQueryFacade(
         }
     }
 
-    private fun isLuaJavaClassLoadCallee(
-        semanticFile: WorkspaceSemanticFile,
-        expression: ExpressionNode
-    ): Boolean {
-        return LUA_JAVA_CLASS_LOAD_HELPERS.any { isLuaJavaHelperCallBase(semanticFile, expression, it) }
-    }
-
-    private fun isLuaJavaOwnerIdentifier(
-        expression: ExpressionNode
-    ): Boolean {
-        val identifier = expression as? Identifier ?: return false
-        return identifier.name == "luajava" || identifier.name == "LuaJava"
-    }
-
-    private fun declarationResolvesToLuaJavaHelper(
-        semanticFile: WorkspaceSemanticFile,
-        declaration: BinderDeclaration,
-        helperName: String
-    ): Boolean {
-        val initializer = requireInitializerForLocal(declaration) ?: return false
-        return when (val base = effectiveCallBase(initializer)) {
-            is MemberExpression ->
-                base.identifier.name == helperName && isLuaJavaOwnerIdentifier(base.base)
-            is Identifier -> base.name == helperName
-            else -> false
-        }
-    }
-
     private companion object {
         val moduleCallBeforeQuote by lazy { Regex("\\b(?:require|import)\\s*\\(?$") }
         val tableKeyBeforeQuote by lazy { Regex("(?:^|[,{])\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*$") }
+        val LOADLAYOUT_FAMILY_NAMES = setOf("loadlayout", "loadlayout2", "loadlayout3")
 
         /**
          * Workspace/symbol result cap (workspace-symbol audit, wave M). Applied after the
@@ -1749,8 +2466,6 @@ class LuaWorkspaceQueryFacade(
          * returns a bounded, stable prefix instead of an unbounded megabyte payload.
          */
         const val WORKSPACE_SYMBOL_RESULT_CAP = 500
-
-        val LUA_JAVA_CLASS_LOAD_HELPERS: Set<String> = setOf("bindClass", "newInstance", "createProxy", "loadLib", "createArray", "newArray")
     }
 
     /**
@@ -1764,7 +2479,7 @@ class LuaWorkspaceQueryFacade(
         semanticFile: WorkspaceSemanticFile,
         position: Position
     ): List<CompletionItem>? {
-        val line = semanticFile.source.lines().getOrNull(position.line - 1) ?: return null
+        val line = extractSourceLine(semanticFile.source, position.line) ?: return null
         val column = position.column - 1
         if (column < 0 || column > line.length) { return null }
         val prefix = line.substring(0, column)
@@ -1812,9 +2527,34 @@ class LuaWorkspaceQueryFacade(
         sortText = "$sortPrefix:$name"
     )
 
+    /** Extracts a single 1-based line without splitting the entire document via [String.lines]. */
+    private fun extractSourceLine(source: String, targetLineOneBased: Int): String? {
+        if (targetLineOneBased < 1) return null
+        var currentLine = 1
+        var index = 0
+        val length = source.length
+        while (currentLine < targetLineOneBased) {
+            if (index >= length) return null
+            val ch = source[index++]
+            if (ch == '\n') {
+                currentLine++
+            } else if (ch == '\r') {
+                if (index < length && source[index] == '\n') index++
+                currentLine++
+            }
+        }
+        var end = index
+        while (end < length) {
+            val ch = source[end]
+            if (ch == '\n' || ch == '\r') break
+            end++
+        }
+        return source.substring(index, end)
+    }
+
     /** True when [identifier] is the member selector of `base.name`, not a standalone variable reference. */
     private fun isMemberAccessIdentifier(identifier: Identifier): Boolean {
-        val parent = runCatching { identifier.parent }.getOrNull()
+        val parent = identifier.safeParent
         return parent is MemberExpression && parent.identifier === identifier
     }
 
@@ -1833,7 +2573,7 @@ class LuaWorkspaceQueryFacade(
     private fun memberExpressionForNode(node: BaseASTNode?): MemberExpression? {
         return when (node) {
             is MemberExpression -> node
-            is Identifier -> runCatching { node.parent }.getOrNull() as? MemberExpression
+            is Identifier -> node.safeParent as? MemberExpression
             else -> null
         }
     }
@@ -1914,7 +2654,7 @@ class LuaWorkspaceQueryFacade(
         semanticFile: WorkspaceSemanticFile
     ): WorkspaceImportedSymbol? {
         val identifier = plainIdentifier(node) ?: return null
-        if (visibleLocalValueNames(semanticFile, position).contains(identifier.name)) { return null }
+        if (visibleLocalValueDeclaration(semanticFile, identifier.name, position) != null) { return null }
         return resolver.importedSymbolFor(path, identifier.name)
     }
 
@@ -1969,7 +2709,7 @@ class LuaWorkspaceQueryFacade(
     ): Set<DeclarationId> {
         var current: BaseASTNode? = node
         while (current != null) {
-            val parent = runCatching { current.parent }.getOrNull() as? BaseASTNode ?: return emptySet()
+            val parent = current.safeParent ?: return emptySet()
             if (parent is LocalStatement) {
                 if (parent.variables.none { it === current }) { return emptySet() }
                 return localStatementInitDeclarationIds(semanticFile, parent)
@@ -2090,7 +2830,399 @@ class LuaWorkspaceQueryFacade(
         var current = node
         while (current != null) {
             if (current is CallExpression) { return current }
-            current = runCatching { current.parent }.getOrNull()
+            current = current.safeParent
+        }
+        return null
+    }
+
+    private fun collectTypeDefinitionLocations(
+        type: Type,
+        currentPath: VirtualPath,
+        out: LinkedHashMap<String, WorkspaceLocation>,
+        visited: MutableSet<Type> = linkedSetOf()
+    ) {
+        if (!visited.add(type)) return
+        when (type) {
+            is ClassType -> {
+                findUserTypeDeclarations(type.name, currentPath).forEach { out.putLocation(it) }
+            }
+            is AliasType -> {
+                val aliasLocations = findUserTypeDeclarations(type.name, currentPath)
+                if (aliasLocations.isNotEmpty()) {
+                    aliasLocations.forEach { out.putLocation(it) }
+                } else {
+                    collectTypeDefinitionLocations(type.target, currentPath, out, visited)
+                }
+            }
+            is CustomType -> {
+                findUserTypeDeclarations(type.name, currentPath).forEach { out.putLocation(it) }
+            }
+            is ArrayType -> {
+                collectTypeDefinitionLocations(type.elementType, currentPath, out, visited)
+            }
+            is UnionType -> {
+                type.types.sortedBy { it.displayName }.forEach { member ->
+                    collectTypeDefinitionLocations(member, currentPath, out, visited)
+                }
+            }
+            is IntersectionType -> {
+                type.types.sortedBy { it.displayName }.forEach { member ->
+                    collectTypeDefinitionLocations(member, currentPath, out, visited)
+                }
+            }
+            is AppliedType -> {
+                val baseLocations = findUserTypeDeclarations(type.baseName, currentPath)
+                if (baseLocations.isNotEmpty()) {
+                    baseLocations.forEach { out.putLocation(it) }
+                } else {
+                    type.typeArguments.forEach { arg ->
+                        collectTypeDefinitionLocations(arg, currentPath, out, visited)
+                    }
+                }
+            }
+            is ModuleType -> {
+                resolveWorkspaceModuleLocation(currentPath, type.moduleName)?.let { out.putLocation(it) }
+            }
+            is VarargType -> {
+                collectTypeDefinitionLocations(type.elementType, currentPath, out, visited)
+            }
+            is MultiReturnType -> {
+                type.types.firstOrNull()?.let { collectTypeDefinitionLocations(it, currentPath, out, visited) }
+            }
+            is TupleType -> {
+                type.elementTypes.forEach { collectTypeDefinitionLocations(it, currentPath, out, visited) }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun findUserTypeDeclarations(
+        typeName: String,
+        currentPath: VirtualPath
+    ): List<WorkspaceLocation> {
+        if (typeName.isBlank()) return emptyList()
+        val orderedPaths = buildList {
+            if (currentPath in snapshot.files) add(currentPath)
+            snapshot.files.keys
+                .filter { it != currentPath && !it.value.startsWith("__") }
+                .sortedBy { it.value }
+                .forEach(::add)
+        }
+        val found = linkedMapOf<String, WorkspaceLocation>()
+        for (filePath in orderedPaths) {
+            val file = snapshot.files[filePath]?.semanticFile ?: continue
+            file.snapshot.binder.declarationIndex.declarations
+                .asSequence()
+                .filter { decl ->
+                    decl.origin != DeclarationOrigin.BUILTIN &&
+                        (decl.kind == DeclarationKind.CLASS || decl.kind == DeclarationKind.TYPE_ALIAS) &&
+                        decl.name == typeName
+                }
+                .sortedWith(positionOrder({ it.declarationSpecificRange() ?: it.range }, BinderDeclaration::name))
+                .forEach { decl ->
+                    val range = decl.declarationSpecificRange() ?: decl.range ?: return@forEach
+                    found.putLocation(WorkspaceLocation(filePath, range))
+                }
+        }
+        return found.values.toList()
+    }
+
+    private fun resolveWorkspaceModuleLocation(
+        currentPath: VirtualPath,
+        moduleName: String
+    ): WorkspaceLocation? {
+        if (moduleName.isBlank()) return null
+        val resolved = resolveWorkspaceRequire(currentPath, moduleName) ?: return null
+        val providerPath = resolved.provider.path
+        if (!isWorkspaceUserPath(providerPath)) return null
+        val providerFile = snapshot.files[providerPath]?.semanticFile
+        val range = providerModuleRootRange(providerFile) ?: syntheticModuleRange(moduleName)
+        return WorkspaceLocation(providerPath, range)
+    }
+
+    private fun providerModuleRootRange(providerFile: WorkspaceSemanticFile?): Range? {
+        if (providerFile == null) return null
+        val returnStmt = providerFile.chunk.body.returnStatement
+            ?: providerFile.chunk.body.statements.filterIsInstance<ReturnStatement>().lastOrNull()
+        val returnedIdent = returnStmt?.arguments?.singleOrNull() as? Identifier
+        if (returnedIdent != null) {
+            val decl = visibleLocalValueDeclaration(providerFile, returnedIdent.name, returnedIdent.range.start)
+                ?.takeIf { it.origin != DeclarationOrigin.BUILTIN }
+            val declRange = decl?.anchorNode?.range ?: decl?.range
+            if (declRange != null) return declRange
+        }
+        return returnStmt?.range
+    }
+
+    private fun collectMetatableTypeDefinitions(
+        semanticFile: WorkspaceSemanticFile,
+        path: VirtualPath,
+        declaration: BinderDeclaration,
+        evaluator: ExpressionTypeEvaluator,
+        out: LinkedHashMap<String, WorkspaceLocation>,
+        visitedDecls: MutableSet<Pair<VirtualPath, DeclarationId>> = linkedSetOf()
+    ) {
+        if (!visitedDecls.add(path to declaration.id)) return
+        val initializer = localInitializerExpression(declaration)
+        if (initializer is CallExpression) {
+            val mtExpr = setmetatableArgumentExpression(semanticFile, initializer)
+            if (mtExpr != null) {
+                resolveMetatableTargetTypeDefinition(semanticFile, path, mtExpr, evaluator, out)
+                if (out.isNotEmpty()) return
+            }
+            // Factory call (`Class.new(...)` or `makeItem(...)`) returning `setmetatable(..., Class)`
+            collectFactoryCallMetatableTypeDefinitions(semanticFile, path, initializer, out, visitedDecls)
+            if (out.isNotEmpty()) return
+        }
+        // Two-statement form: `local x = {}; setmetatable(x, Mt)`
+        for (call in semanticFile.snapshot.binder.scopeGraph.calls) {
+            val base = effectiveLuaCallBase(call) as? Identifier ?: continue
+            if (base.name != "setmetatable") continue
+            val args = effectiveLuaCallArguments(call)
+            val targetId = args.firstOrNull() as? Identifier ?: continue
+            if (targetId.name != declaration.name) continue
+            val resolvedTarget = visibleLocalValueDeclaration(semanticFile, targetId.name, targetId.range.start)
+            if (resolvedTarget?.id != declaration.id) continue
+            val mtExpr = args.getOrNull(1) ?: continue
+            resolveMetatableTargetTypeDefinition(semanticFile, path, mtExpr, evaluator, out)
+            if (out.isNotEmpty()) return
+        }
+    }
+
+    private fun setmetatableArgumentExpression(
+        semanticFile: WorkspaceSemanticFile,
+        call: CallExpression
+    ): ExpressionNode? {
+        val base = effectiveLuaCallBase(call) as? Identifier ?: return null
+        if (base.name != "setmetatable") return null
+        val localShadow = visibleLocalValueDeclaration(semanticFile, base.name, base.range.start)
+        if (localShadow != null && localShadow.origin != DeclarationOrigin.BUILTIN) return null
+        return effectiveLuaCallArguments(call).getOrNull(1)
+    }
+
+    private fun resolveMetatableTargetTypeDefinition(
+        semanticFile: WorkspaceSemanticFile,
+        path: VirtualPath,
+        mtExpr: ExpressionNode,
+        evaluator: ExpressionTypeEvaluator,
+        out: LinkedHashMap<String, WorkspaceLocation>
+    ) {
+        val targetExpr = extractMetatableIndexExpr(mtExpr)
+        if (targetExpr is Identifier) {
+            val targetDecl = localDeclarationForSymbolOrIdentifier(
+                semanticFile,
+                semanticFile.model.getSymbolAt(targetExpr.range.start)?.symbolId,
+                targetExpr
+            )
+            targetDecl?.declaredType?.takeIf { it != UnknownType }?.let {
+                collectTypeDefinitionLocations(it, path, out)
+            }
+            if (out.isNotEmpty()) return
+            val requiredMod = resolveRequiredModuleNameForLocal(semanticFile, null, targetExpr)
+            if (requiredMod != null) {
+                val resolved = resolveWorkspaceRequire(path, requiredMod)
+                val providerPath = resolved?.provider?.path
+                if (providerPath != null && isWorkspaceUserPath(providerPath)) {
+                    val providerFile = snapshot.files[providerPath]?.semanticFile
+                    val rootDecl = providerFile?.let { providerModuleRootDeclaration(it, providerPath) }
+                    rootDecl?.declaredType?.takeIf { it != UnknownType }?.let {
+                        collectTypeDefinitionLocations(it, providerPath, out)
+                    }
+                    if (out.isNotEmpty()) return
+                    resolveWorkspaceModuleLocation(path, requiredMod)?.let { out.putLocation(it) }
+                    if (out.isNotEmpty()) return
+                }
+            }
+        }
+        val evaluated = evaluator.evaluate(targetExpr)
+        collectTypeDefinitionLocations(evaluated, path, out)
+    }
+
+    private fun extractMetatableIndexExpr(mtExpr: ExpressionNode): ExpressionNode {
+        if (mtExpr is TableConstructorExpression) {
+            val indexField = mtExpr.fields.lastOrNull { field ->
+                val keyName = when (field) {
+                    is TableKeyString -> (field.key as? Identifier)?.name ?: stringLiteralOf(field.key)
+                    else -> stringLiteralOf(field.key) ?: (field.key as? Identifier)?.name
+                }
+                keyName == "__index"
+            }
+            if (indexField != null) return indexField.value
+        }
+        return mtExpr
+    }
+
+    private fun collectFactoryCallMetatableTypeDefinitions(
+        semanticFile: WorkspaceSemanticFile,
+        path: VirtualPath,
+        call: CallExpression,
+        out: LinkedHashMap<String, WorkspaceLocation>,
+        visitedDecls: MutableSet<Pair<VirtualPath, DeclarationId>>
+    ) {
+        val (targetFile, targetPath, fnDecl) = resolveFactoryFunctionDeclaration(semanticFile, path, call) ?: return
+        val returnStmt = fnDecl.body?.returnStatement
+            ?: fnDecl.body?.statements?.filterIsInstance<ReturnStatement>()?.lastOrNull()
+            ?: return
+        val returnedExpr = returnStmt.arguments.firstOrNull() ?: return
+        val targetEvaluator = ExpressionTypeEvaluator(targetFile.snapshot.binder, targetFile.snapshot.workspaceContext)
+        when (returnedExpr) {
+            is CallExpression -> {
+                val mtExpr = setmetatableArgumentExpression(targetFile, returnedExpr) ?: return
+                resolveMetatableTargetTypeDefinition(targetFile, targetPath, mtExpr, targetEvaluator, out)
+            }
+            is Identifier -> {
+                val retDecl = visibleLocalValueDeclaration(targetFile, returnedExpr.name, returnedExpr.range.start)
+                    ?: return
+                collectMetatableTypeDefinitions(targetFile, targetPath, retDecl, targetEvaluator, out, visitedDecls)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun resolveFactoryFunctionDeclaration(
+        semanticFile: WorkspaceSemanticFile,
+        path: VirtualPath,
+        call: CallExpression
+    ): Triple<WorkspaceSemanticFile, VirtualPath, FunctionDeclaration>? {
+        return when (val base = effectiveLuaCallBase(call)) {
+            is Identifier -> {
+                val decl = visibleLocalValueDeclaration(semanticFile, base.name, base.range.start) ?: return null
+                val fn = (decl.anchorNode as? FunctionDeclaration)
+                    ?: (decl.anchorNode?.safeParent as? FunctionDeclaration)
+                    ?: (localInitializerExpression(decl) as? FunctionDeclaration)
+                    ?: return null
+                Triple(semanticFile, path, fn)
+            }
+            is MemberExpression -> {
+                val export = exportedMemberForExpression(semanticFile, path, base)
+                    ?: providerSelfExportForExpression(semanticFile, path, base)
+                if (export != null && isWorkspaceUserPath(export.definitionProviderPath)) {
+                    val providerFile = snapshot.files[export.definitionProviderPath]?.semanticFile ?: return null
+                    val exportRange = export.member.range
+                    val fn = findFunctionDeclarationMatchingMember(providerFile, export.member.name, exportRange)
+                        ?: return null
+                    return Triple(providerFile, export.definitionProviderPath, fn)
+                }
+                val fn = findFunctionDeclarationMatchingMember(semanticFile, base.identifier.name, null)
+                    ?: return null
+                Triple(semanticFile, path, fn)
+            }
+            else -> null
+        }
+    }
+
+    private fun findFunctionDeclarationMatchingMember(
+        file: WorkspaceSemanticFile,
+        memberName: String,
+        preferredRange: Range?
+    ): FunctionDeclaration? {
+        val candidates = file.snapshot.binder.declarationIndex.declarations
+            .asSequence()
+            .filter { it.origin != DeclarationOrigin.BUILTIN }
+            .mapNotNull { decl ->
+                val fn = (decl.anchorNode as? FunctionDeclaration)
+                    ?: (decl.anchorNode?.safeParent as? FunctionDeclaration)
+                    ?: (decl.anchorNode?.safeParent?.safeParent as? FunctionDeclaration)
+                    ?: return@mapNotNull null
+                val memberIdent = (fn.identifier as? MemberExpression)?.identifier ?: return@mapNotNull null
+                if (memberIdent.name != memberName) return@mapNotNull null
+                memberIdent.range to fn
+            }
+            .toList()
+        if (preferredRange != null) {
+            candidates.firstOrNull { (range, _) -> range == preferredRange }?.let { return it.second }
+        }
+        return candidates.firstOrNull()?.second
+    }
+
+    private fun containsNonRenamableExternalType(
+        path: VirtualPath,
+        type: Type,
+        visited: MutableSet<Type> = linkedSetOf()
+    ): Boolean {
+        if (!visited.add(type)) return false
+        return when (type) {
+            is JavaClassType, is JavaInstanceType, is JavaArrayType -> true
+            is ClassType -> type.javaClassName != null
+            is ModuleType -> {
+                val resolved = resolveWorkspaceRequire(path, type.moduleName)
+                resolved == null || !isWorkspaceUserPath(resolved.provider.path)
+            }
+            is UnionType -> type.types.any { containsNonRenamableExternalType(path, it, visited) }
+            is IntersectionType -> type.types.any { containsNonRenamableExternalType(path, it, visited) }
+            is AliasType -> containsNonRenamableExternalType(path, type.target, visited)
+            else -> false
+        }
+    }
+
+    private fun providerSelfExportForExpression(
+        semanticFile: WorkspaceSemanticFile,
+        path: VirtualPath,
+        memberExpression: MemberExpression
+    ): WorkspaceModuleResolver.ResolvedExportMember? {
+        val exportRootDecl = providerModuleRootDeclaration(semanticFile, path) ?: return null
+        val exportPath = providerSelfExportPath(semanticFile, memberExpression, exportRootDecl)
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return resolver.exportedMember(path, exportPath)
+            ?: exportPath.singleOrNull()?.let { resolver.exportedMember(path, it) }
+    }
+
+    private fun providerModuleRootDeclaration(
+        semanticFile: WorkspaceSemanticFile,
+        path: VirtualPath
+    ): BinderDeclaration? {
+        if (!isWorkspaceUserPath(path)) return null
+        val returnStmt = semanticFile.chunk.body.returnStatement
+            ?: semanticFile.chunk.body.statements.filterIsInstance<ReturnStatement>().lastOrNull()
+        val returnedIdent = returnStmt?.arguments?.singleOrNull() as? Identifier ?: return null
+        return visibleLocalValueDeclaration(semanticFile, returnedIdent.name, returnedIdent.range.start)
+            ?.takeIf { it.origin != DeclarationOrigin.BUILTIN }
+    }
+
+    private fun providerSelfExportPath(
+        semanticFile: WorkspaceSemanticFile,
+        expression: ExpressionNode,
+        exportRootDecl: BinderDeclaration,
+        visited: MutableSet<DeclarationId> = linkedSetOf()
+    ): List<String>? = when (expression) {
+        is MemberExpression -> {
+            val memberName = expression.identifier.name.takeIf { it.isNotBlank() } ?: return null
+            providerSelfExportPath(semanticFile, expression.base, exportRootDecl, visited)?.plus(memberName)
+        }
+        is Identifier -> {
+            if (expression.name == "self") {
+                val enclosingFn = enclosingFunctionDeclaration(expression)
+                val fnMember = enclosingFn?.identifier as? MemberExpression
+                if (fnMember != null && fnMember.indexer == ":") {
+                    providerSelfExportPath(semanticFile, fnMember.base, exportRootDecl, visited)
+                } else {
+                    null
+                }
+            } else {
+                val decl = localDeclarationForSymbolOrIdentifier(
+                    semanticFile,
+                    semanticFile.model.getSymbolAt(expression.range.start)?.symbolId,
+                    expression
+                )
+                when {
+                    decl == null -> null
+                    decl.id == exportRootDecl.id -> emptyList()
+                    !visited.add(decl.id) -> null
+                    else -> localInitializerExpression(decl)?.let {
+                        providerSelfExportPath(semanticFile, it, exportRootDecl, visited)
+                    }
+                }
+            }
+        }
+        else -> null
+    }
+
+    private fun enclosingFunctionDeclaration(node: BaseASTNode?): FunctionDeclaration? {
+        var current = node?.safeParent
+        while (current != null) {
+            if (current is FunctionDeclaration) return current
+            current = current.safeParent
         }
         return null
     }
@@ -2118,3 +3250,9 @@ data class WorkspaceDocumentSymbol(
 )
 
 data class WorkspaceSymbolEntry(val name: String, val kind: SymbolKind, val path: VirtualPath, val range: Range, val containerName: String? = null)
+
+data class WorkspaceHoverDocumentation(
+    val description: String? = null,
+    val deprecated: Boolean = false,
+    val deprecatedMessage: String? = null
+)

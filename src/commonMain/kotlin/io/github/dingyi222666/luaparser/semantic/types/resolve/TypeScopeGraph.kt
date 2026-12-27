@@ -50,6 +50,10 @@ class TypeScopeGraph(
         }
     }
 
+    private val declarationsByScopeId = HashMap<TypeScopeId, List<BinderDeclaration>>(scopes.size * 2)
+    private val lastTypeParamByScopeId = HashMap<TypeScopeId, Map<String, BinderDeclaration>>()
+    private val lastNamedTypeByScopeId = HashMap<TypeScopeId, Map<String, BinderDeclaration>>()
+
     fun getScope(id: TypeScopeId): TypeScope? = scopesById[id]
 
     fun getLexicalScope(scopeId: ScopeId): TypeScope? = lexicalScopesByScopeId[scopeId]
@@ -59,7 +63,41 @@ class TypeScopeGraph(
     fun getParent(id: TypeScopeId): TypeScope? = scopesById[id]?.parentId?.let(scopesById::get)
 
     fun getDeclarations(id: TypeScopeId): List<BinderDeclaration> {
-        val scope = scopesById[id] ?: return emptyList()
-        return scope.declarationIds.mapNotNull(declarationIndex::getDeclaration)
+        return declarationsByScopeId.getOrPut(id) {
+            val scope = scopesById[id] ?: return@getOrPut emptyList()
+            scope.declarationIds.mapNotNull(declarationIndex::getDeclaration)
+        }
+    }
+
+    internal fun resolveTypeParameterInScope(id: TypeScopeId, name: String): BinderDeclaration? {
+        val index = lastTypeParamByScopeId.getOrPut(id) {
+            val decls = getDeclarations(id)
+            if (decls.isEmpty()) emptyMap()
+            else buildMap {
+                decls.forEach { decl ->
+                    if (decl.kind == io.github.dingyi222666.luaparser.semantic.binder.DeclarationKind.TYPE_PARAMETER) {
+                        put(decl.name, decl)
+                    }
+                }
+            }
+        }
+        return index[name]
+    }
+
+    internal fun resolveNamedTypeInScope(id: TypeScopeId, name: String): BinderDeclaration? {
+        val index = lastNamedTypeByScopeId.getOrPut(id) {
+            val decls = getDeclarations(id)
+            if (decls.isEmpty()) emptyMap()
+            else buildMap {
+                decls.forEach { decl ->
+                    if (decl.kind == io.github.dingyi222666.luaparser.semantic.binder.DeclarationKind.CLASS ||
+                        decl.kind == io.github.dingyi222666.luaparser.semantic.binder.DeclarationKind.TYPE_ALIAS
+                    ) {
+                        put(decl.name, decl)
+                    }
+                }
+            }
+        }
+        return index[name]
     }
 }

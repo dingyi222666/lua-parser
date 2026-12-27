@@ -172,7 +172,7 @@ internal class DexByteReader(
             val b0 = data[position++].toInt() and 0xFF
             when {
                 b0 == 0x00 -> return builder.toString() // raw NUL = terminator
-                b0 <= 0x7F -> builder.append(b0.toChar())
+                b0 <= 0x7F -> builder.append(Char(b0))
                 b0 < 0xC0 -> {
                     fail("invalid MUTF-8 byte 0x${b0.toString(16)} at offset ${position - 1}")
                     return null
@@ -187,7 +187,7 @@ internal class DexByteReader(
                         fail("overlong MUTF-8 2-byte sequence at offset ${position - 2}")
                         return null
                     } else {
-                        builder.append(codePoint.toChar())
+                        builder.append(Char(codePoint))
                     }
                 }
                 b0 <= 0xEF -> {
@@ -198,7 +198,7 @@ internal class DexByteReader(
                         fail("overlong MUTF-8 3-byte sequence at offset ${position - 3}")
                         return null
                     }
-                    builder.append(codePoint.toChar())
+                    builder.append(Char(codePoint))
                 }
                 else -> {
                     fail("invalid MUTF-8 lead byte 0x${b0.toString(16)} at offset ${position - 1}")

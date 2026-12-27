@@ -53,7 +53,8 @@ data class FunctionParameterSyntax(
 data class FunctionTypeSyntax(
     val parameters: List<FunctionParameterSyntax>,
     val returnType: TypeSyntax,
-    val typeParameters: List<TypeParameterSyntax> = emptyList()
+    val typeParameters: List<TypeParameterSyntax> = emptyList(),
+    val isAsync: Boolean = false
 ) : TypeSyntax
 
 sealed interface ObjectFieldNameSyntax
@@ -86,4 +87,18 @@ data class ObjectTypeSyntax(
 data class IndexTableTypeSyntax(
     val keyType: TypeSyntax,
     val valueType: TypeSyntax
+) : TypeSyntax
+
+data class KeyOfTypeSyntax(
+    val targetType: TypeSyntax
+) : TypeSyntax
+
+data class IndexedAccessTypeSyntax(
+    val baseType: TypeSyntax,
+    val indexType: TypeSyntax
+) : TypeSyntax
+
+data class SubtractionTypeSyntax(
+    val leftType: TypeSyntax,
+    val rightType: TypeSyntax
 ) : TypeSyntax

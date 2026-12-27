@@ -108,11 +108,13 @@ internal class ExpressionUsageChecker(
     override fun visitAssignmentStatement(node: AssignmentStatement, value: MutableList<Diagnostic>) {
         // RHS (.variables) is always a read surface.
         visitExpressionNodes(node.variables, value)
-        // LHS bare identifiers are pure writes (do not count as a use). Member/index LHS still
-        // need base/index walks for reads and Java member diagnostics.
+        // LHS bare identifiers are pure writes (do not count as a use), except Lua 5.4
+        // <const>/<close> locals cannot be reassigned. Member/index LHS still need
+        // base/index walks for reads and Java member diagnostics (and mutating fields
+        // of a <const> table is valid Lua 5.4).
         node.init.forEach { lhs ->
             when (lhs) {
-                is Identifier -> Unit
+                is Identifier -> checkImmutableLocalReassignment(lhs, value)
                 else -> visitExpressionNode(lhs, value)
             }
         }
@@ -121,7 +123,10 @@ internal class ExpressionUsageChecker(
     override fun visitFunctionDeclaration(node: FunctionDeclaration, value: MutableList<Diagnostic>) {
         when (val identifier = node.identifier) {
             is MemberExpression -> visitExpressionNode(identifier.base, value)
-            is Identifier, null -> Unit
+            is Identifier -> if (!node.isLocal) {
+                checkImmutableLocalReassignment(identifier, value, excludeAnchor = identifier)
+            }
+            null -> Unit
             else -> visitExpressionNode(identifier, value)
         }
         // Parameters are out of unused-local policy; skip their declaration identifiers.
@@ -157,8 +162,12 @@ internal class ExpressionUsageChecker(
 
     override fun visitIdentifier(node: Identifier, value: MutableList<Diagnostic>) {
         val scopeId = scopeIdFor(node)
-        markLocalRead(node, scopeId)
-        emitUnresolvedGlobalDiagnostic(node, scopeId, value)
+        val visibleDeclaration = findVisibleValueLocal(node.name, node.range.start, scopeId)
+        if (visibleDeclaration != null) {
+            markLocalRead(node, visibleDeclaration)
+            return
+        }
+        emitUnresolvedGlobalDiagnostic(node, value)
     }
 
     /**
@@ -209,7 +218,6 @@ internal class ExpressionUsageChecker(
      */
     private fun emitUnresolvedGlobalDiagnostic(
         node: Identifier,
-        scopeId: ScopeId,
         diagnostics: MutableList<Diagnostic>
     ) {
         val name = node.name
@@ -239,10 +247,8 @@ internal class ExpressionUsageChecker(
         ) {
             return
         }
-        val position = node.range.start
-        if (findVisibleValueLocal(name, position, scopeId) != null) {
-            return // Oracle 1: local/parameter/GLOBAL/BUILTIN declaration is visible.
-        }
+        // Oracle 1 (local/parameter/GLOBAL/BUILTIN visible declaration) was already checked
+        // by visitIdentifier; reaching here guarantees findVisibleValueLocal returned null.
         // Oracle 2/3 memoization: file-global layers, keyed per name for this pass.
         val importedResolved = importedSymbolMemo.getOrPut(name) {
             workspaceContext.importedSymbols.containsKey(name) ||
@@ -276,7 +282,7 @@ internal class ExpressionUsageChecker(
      * dynamic targets resolve even when not (yet) in the active map.
      */
     private fun isImportTargetRoot(name: String): Boolean {
-        if (workspaceContext.resolveImportTarget?.invoke(name) != null) {
+        if (evaluator.resolveWorkspaceImportTarget(name) != null) {
             return true
         }
         return workspaceContext.importedSymbols.keys.any { key ->
@@ -287,9 +293,11 @@ internal class ExpressionUsageChecker(
     override fun visitMemberExpression(node: MemberExpression, value: MutableList<Diagnostic>) {
         // Only the base can be a local read; the member identifier is a field/method name.
         visitExpressionNode(node.base, value)
+        val baseType = evaluator.hydrateWorkspaceProviderType(evaluator.evaluate(node.base))
+        if (baseType === UnknownType) {
+            return
+        }
         val lexicalScopeId = scopeIdFor(node)
-        val baseType = evaluator.evaluate(node.base)
-            .hydrateJavaProviderType(workspaceContext.resolveImportTarget)
         val resolution = memberResolver.resolveMember(
             baseType = baseType,
             memberName = node.identifier.name,
@@ -310,9 +318,11 @@ internal class ExpressionUsageChecker(
     override fun visitIndexExpression(node: IndexExpression, value: MutableList<Diagnostic>) {
         visitExpressionNode(node.base, value)
         visitExpressionNode(node.index, value)
+        val baseType = evaluator.hydrateWorkspaceProviderType(evaluator.evaluate(node.base))
+        if (baseType === UnknownType) {
+            return
+        }
         val lexicalScopeId = scopeIdFor(node)
-        val baseType = evaluator.evaluate(node.base)
-            .hydrateJavaProviderType(workspaceContext.resolveImportTarget)
         val indexType = evaluator.evaluate(node.index)
         val resolution = memberResolver.resolveIndex(baseType, node.index, indexType, lexicalScopeId)
         if (!resolution.isSuccess && isJavaDiagnosticSurface(resolution.baseType ?: baseType, lexicalScopeId)) {
@@ -422,8 +432,7 @@ internal class ExpressionUsageChecker(
         }
     }
 
-    private fun markLocalRead(node: Identifier, scopeId: ScopeId) {
-        val declaration = findVisibleValueLocal(node.name, node.range.start, scopeId) ?: return
+    private fun markLocalRead(node: Identifier, declaration: BinderDeclaration) {
         // FUNCTION joins LOCAL: reads of a local `function name() end` declaration must
         // mark it referenced (table-dispatch `{ readyLoad = readyLoad }` surfaces here as
         // a plain identifier read of the FUNCTION declaration; `readyLoad(self)` is the
@@ -470,15 +479,41 @@ internal class ExpressionUsageChecker(
         return parent is FunctionDeclaration && parent.isLocal
     }
 
-    private fun findVisibleValueLocal(name: String, position: Position, lexicalScopeId: ScopeId): BinderDeclaration? {
+    private fun checkImmutableLocalReassignment(
+        node: Identifier,
+        diagnostics: MutableList<Diagnostic>,
+        excludeAnchor: Identifier? = null
+    ) {
+        val scopeId = scopeIdFor(node)
+        val visibleDeclaration = findVisibleValueLocal(node.name, node.range.start, scopeId, excludeAnchor) ?: return
+        if (visibleDeclaration.kind != DeclarationKind.LOCAL) {
+            return
+        }
+        val attribute = (visibleDeclaration.anchorNode as? AttributeIdentifier)?.attributeName ?: return
+        if (attribute != "const" && attribute != "close") {
+            return
+        }
+        addDiagnostic(
+            diagnostics,
+            key = "const-reassign:${node.range.start.line}:${node.range.start.column}:${node.name}",
+            message = "Cannot reassign <$attribute> variable '${node.name}'",
+            range = node.range,
+            severity = DiagnosticSeverity.ERROR,
+            code = ASSIGNMENT_CONST_CODE
+        )
+    }
+
+    private fun findVisibleValueLocal(
+        name: String,
+        position: Position,
+        lexicalScopeId: ScopeId,
+        excludeAnchor: Identifier? = null
+    ): BinderDeclaration? {
         var scope: Scope? = binder.scopeGraph.getScope(lexicalScopeId)
         while (scope != null) {
-            val declaration = scope.declarationIds
-                .asReversed()
-                .mapNotNull(binder.declarationIndex::getDeclaration)
+            val declaration = binder.positionQueries.valueDeclarationsInScope(scope.id, name)
                 .firstOrNull { candidate ->
-                    candidate.kind.namespace == DeclarationNamespace.VALUE &&
-                        candidate.name == name &&
+                    (excludeAnchor == null || candidate.anchorNode !== excludeAnchor) &&
                         candidate.isVisibleAtPosition(position)
                 }
             if (declaration != null) {
@@ -555,6 +590,7 @@ internal class ExpressionUsageChecker(
         const val MEMBER_MISSING_CODE = "checker.member.missing"
         const val LUAJAVA_TARGET_UNRESOLVED_CODE = "checker.luajava.target.unresolved"
         const val GLOBAL_UNRESOLVED_CODE = "checker.global.unresolved"
+        const val ASSIGNMENT_CONST_CODE = "checker.assignment.const"
 
         /**
          * AndroLua runtime free-id helpers the builtin overlay catalog does not model.

@@ -2,7 +2,6 @@ package io.github.dingyi222666.luaparser.parser.ast.node
 
 import io.github.dingyi222666.luaparser.parser.ast.visitor.ASTVisitor
 import kotlin.jvm.Transient
-import kotlin.properties.Delegates
 
 /**
  * @author: dingyi
@@ -43,8 +42,15 @@ interface ExpressionNode : BaseASTNode {
 
 
 abstract class ASTNode : BaseASTNode {
-    @delegate:Transient
-    override var parent: BaseASTNode by Delegates.notNull()
+    @Transient
+    internal var parentOrNull: BaseASTNode? = null
+
+    override var parent: BaseASTNode
+        get() = parentOrNull
+            ?: throw IllegalStateException("Property parent should be initialized before get.")
+        set(value) {
+            parentOrNull = value
+        }
 
     override var range = Range.EMPTY
 
@@ -54,6 +60,17 @@ abstract class ASTNode : BaseASTNode {
 
     override var bad = false
 }
+
+/**
+ * Zero-exception parent read for AST nodes whose [BaseASTNode.parent] may be unset (e.g.
+ * root [ChunkNode] or parser-detached nodes). Reads the backing field directly on [ASTNode]
+ * without throwing/catching [IllegalStateException].
+ */
+internal val BaseASTNode.safeParent: BaseASTNode?
+    get() = when (this) {
+        is ASTNode -> parentOrNull
+        else -> runCatching { parent }.getOrNull()
+    }
 
 /**
  * Shared clone plumbing (previously duplicated file-privately in blockNode.kt,

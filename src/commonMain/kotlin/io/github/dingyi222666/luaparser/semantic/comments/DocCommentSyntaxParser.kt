@@ -18,6 +18,7 @@ class DocCommentSyntaxParser {
     private companion object {
         /** Longest-first candidate attempts in [recoverOperatorDelimitedTypePrefix]. */
         const val RECOVERY_CANDIDATE_LIMIT = 8
+        val VISIBILITY_MODIFIERS = setOf("public", "private", "protected", "package")
     }
 
     fun parse(comments: List<CommentStatement>): DocCommentSyntax? = parseWithInlineType(comments).syntax
@@ -34,7 +35,13 @@ class DocCommentSyntaxParser {
 
         comments.forEach { comment ->
             comment.comment.lines().forEachIndexed { index, rawLine ->
-                val line = normalizeCommentLine(rawLine)
+                val trimmedRaw = rawLine.trim()
+                // Skip LuaLS preprocessor directives (e.g. `---#if VERSION >= 5.2`, `---#else`, `---#end`)
+                // so they neither break multi-line `---|` union blocks nor pollute tag descriptions.
+                if (trimmedRaw.startsWith("---#")) {
+                    return@forEachIndexed
+                }
+                val line = normalizeCommentLine(trimmedRaw)
                 val lineInfo = DocLineInfo(
                     sourceLine = comment.range.start.line + index,
                     rawLine = rawLine,
@@ -47,6 +54,12 @@ class DocCommentSyntaxParser {
                         if (it is TypeTagSyntax &&
                             lineInfo.normalizedLine.removePrefix("@type").trim().isNotBlank()
                         ) inlineTypeText = it.typeText
+                    }
+                } else if (line.startsWith("|") && currentTagIndex >= 0) {
+                    val updated = appendUnionArm(tags[currentTagIndex], line)
+                    tags[currentTagIndex] = updated
+                    if (updated is TypeTagSyntax) {
+                        inlineTypeText = updated.typeText
                     }
                 } else if (line.isNotBlank()) {
                     if (currentTagIndex >= 0) {
@@ -77,20 +90,29 @@ class DocCommentSyntaxParser {
             return null
         }
 
-        val tagName = body.takeWhile { !it.isWhitespace() }
-        val content = body.drop(tagName.length).trim()
+        val rawTagName = body.takeWhile { !it.isWhitespace() }
+        val content = body.drop(rawTagName.length).trim()
+        // Handle `@class(exact) Foo` where attributes are attached directly to the tag name.
+        val parenIdx = rawTagName.indexOf('(')
+        val (tagName, attachedAttrs) = if (parenIdx > 0 && rawTagName.endsWith(")") && rawTagName.substring(0, parenIdx) == "class") {
+            "class" to rawTagName.substring(parenIdx)
+        } else {
+            rawTagName to null
+        }
         return runCatching {
             when (tagName) {
                 "type" -> parseTypeTag(content, lineInfo)
                 "param" -> parseParamTag(content, lineInfo)
                 "return" -> parseReturnTag(content, lineInfo)
-                "class" -> parseClassTag(content, lineInfo)
+                "class" -> parseClassTag(if (attachedAttrs != null) "$attachedAttrs $content".trim() else content, lineInfo)
                 "java-class" -> parseJavaClassTag(content, lineInfo)
                 "field" -> parseFieldTag(content, lineInfo)
                 "generic" -> parseGenericTag(content, lineInfo)
                 "alias" -> parseAliasTag(content, lineInfo)
                 "overload" -> OverloadTagSyntax(signatureText = content, range = lineRange(lineInfo))
                 "method" -> parseMethodTag(content, lineInfo)
+                "cast" -> parseCastTag(content, lineInfo)
+                "vararg" -> parseVarargTag(content, lineInfo)
                 else -> UnknownTagSyntax(tagName = tagName, content = content, range = lineRange(lineInfo))
             }
         }.getOrElse {
@@ -99,7 +121,7 @@ class DocCommentSyntaxParser {
     }
 
     private fun parseTypeTag(content: String, lineInfo: DocLineInfo): TypeTagSyntax {
-        val parsedType = parseTypePrefix(content)
+        val parsedType = parseMultiTypePrefix(content)
         return TypeTagSyntax(
             typeText = parsedType?.typeText ?: content.ifBlank { "any" },
             description = parsedType?.description.orEmpty(),
@@ -108,15 +130,39 @@ class DocCommentSyntaxParser {
     }
 
     private fun parseParamTag(content: String, lineInfo: DocLineInfo): ParamTagSyntax {
-        val (nameToken, remainder) = splitTopLevelToken(content.trim())
-        val vararg = nameToken == "..."
+        val (_, afterAttrs) = stripLeadingParenAttributes(content.trim())
+        val (nameToken, remainder) = splitTopLevelToken(afterAttrs)
+        if (nameToken == "...") {
+            val parsedType = parseTypePrefix(remainder)
+            return ParamTagSyntax(
+                name = "...",
+                typeText = parsedType?.typeText,
+                optional = false,
+                vararg = true,
+                description = fallbackDescription(parsedType, remainder),
+                range = tokenRange(lineInfo, "...")
+            )
+        }
+        // Variadic generic parameter pack: `---@param ...F` or `---@param (readonly) ...T any`
+        if (nameToken.startsWith("...") && nameToken.length > 3) {
+            val packName = nameToken.removePrefix("...").removeSuffix("?")
+            val parsedType = parseTypePrefix(remainder)
+            return ParamTagSyntax(
+                name = "...",
+                typeText = parsedType?.typeText ?: packName.ifBlank { null },
+                optional = false,
+                vararg = true,
+                description = fallbackDescription(parsedType, remainder),
+                range = tokenRange(lineInfo, nameToken)
+            )
+        }
         val optional = nameToken.endsWith("?")
         val parsedType = parseTypePrefix(remainder)
         return ParamTagSyntax(
-            name = if (vararg) "..." else nameToken.removeSuffix("?"),
+            name = nameToken.removeSuffix("?"),
             typeText = parsedType?.typeText,
             optional = optional,
-            vararg = vararg,
+            vararg = false,
             description = fallbackDescription(parsedType, remainder),
             range = tokenRange(lineInfo, nameToken.removeSuffix("?"))
         )
@@ -125,13 +171,14 @@ class DocCommentSyntaxParser {
     private fun parseReturnTag(content: String, lineInfo: DocLineInfo): ReturnTagSyntax {
         val parts = splitTopLevelTypeText(content, ',')
         if (parts.isEmpty()) {
-            return ReturnTagSyntax()
+            return ReturnTagSyntax(range = lineRange(lineInfo))
         }
 
         val typeTexts = mutableListOf<String>()
         var description = ""
         parts.forEachIndexed { index, part ->
-            val parsedType = parseTypePrefix(part)
+            val trimmedPart = part.trim()
+            val parsedType = parseReturnPartType(trimmedPart)
             when {
                 parsedType != null -> {
                     typeTexts.add(parsedType.typeText)
@@ -140,27 +187,57 @@ class DocCommentSyntaxParser {
                     }
                 }
 
-                part.isNotBlank() && index == parts.lastIndex && typeTexts.isNotEmpty() -> {
-                    description = part.trim()
+                trimmedPart.isNotEmpty() && index == parts.lastIndex && typeTexts.isNotEmpty() -> {
+                    description = trimmedPart
                 }
 
-                part.isNotBlank() -> typeTexts.add(part.trim())
+                trimmedPart.isNotEmpty() -> typeTexts.add(trimmedPart)
             }
         }
 
         return ReturnTagSyntax(typeTexts = typeTexts, description = description, range = lineRange(lineInfo))
     }
 
+    /**
+     * Parses one comma-separated `@return` slot, normalizing LuaLS prefix variadic return
+     * forms (`...`, `...: any`, `... any`, `...Lua.FileReturns<T>`, `...([K, V] | [nil])`)
+     * into canonical postfix vararg syntax (`T...`).
+     */
+    private fun parseReturnPartType(part: String): ParsedTypeText? {
+        if (!part.startsWith("...")) {
+            return parseTypePrefix(part)
+        }
+        val afterEllipsis = part.removePrefix("...").trimStart().let {
+            if (it.startsWith(":")) it.drop(1).trimStart() else it
+        }
+        if (afterEllipsis.isEmpty() || afterEllipsis.startsWith("#") || afterEllipsis.startsWith("--")) {
+            return ParsedTypeText(typeText = "any...", description = afterEllipsis)
+        }
+        val inner = parseTypePrefix(afterEllipsis) ?: return ParsedTypeText(typeText = "any...", description = afterEllipsis)
+        val wrapped = if (inner.typeText.contains('|') || inner.typeText.contains('&') || inner.typeText.contains(',')) {
+            if (inner.typeText.startsWith("(") && inner.typeText.endsWith(")")) {
+                "${inner.typeText}..."
+            } else {
+                "(${inner.typeText})..."
+            }
+        } else {
+            "${inner.typeText}..."
+        }
+        return ParsedTypeText(typeText = wrapped, description = inner.description)
+    }
+
     private fun parseClassTag(content: String, lineInfo: DocLineInfo): ClassTagSyntax {
-        val colonIndex = indexOfTopLevelChar(content, ':')
+        val (attributes, body) = stripLeadingParenAttributes(content.trim())
+        val colonIndex = indexOfTopLevelChar(body, ':')
         val (name, declaredTypeParameters) = parseNamedTypeHeader(
-            if (colonIndex == -1) content.trim() else content.substring(0, colonIndex).trim()
+            if (colonIndex == -1) body else body.substring(0, colonIndex).trim()
         )
         return ClassTagSyntax(
             name = name,
             parentName = colonIndex.takeIf { it != -1 }
-                ?.let { content.substring(it + 1).trim().ifBlank { null } },
+                ?.let { body.substring(it + 1).trim().ifBlank { null } },
             declaredTypeParameters = declaredTypeParameters,
+            attributes = attributes,
             range = tokenRange(lineInfo, name)
         )
     }
@@ -175,15 +252,76 @@ class DocCommentSyntaxParser {
     }
 
     private fun parseFieldTag(content: String, lineInfo: DocLineInfo): FieldTagSyntax {
-        val stripped = stripVisibilityModifier(content)
-        val (nameToken, remainder) = splitTopLevelToken(stripped.trim())
+        val (visibility, afterVisibility) = extractVisibilityModifier(content)
+        val (_, afterAttrs) = stripLeadingParenAttributes(afterVisibility.trim())
+        val (nameToken, remainder) = splitTopLevelToken(afterAttrs)
         val parsedType = parseTypePrefix(remainder)
+        val optional = nameToken.endsWith("?")
+        val baseToken = nameToken.removeSuffix("?")
+        if (baseToken.startsWith("[") && baseToken.endsWith("]") && baseToken.length >= 2) {
+            val inner = baseToken.substring(1, baseToken.length - 1).trim()
+            val isQuoted = (inner.startsWith("\"") && inner.endsWith("\"") && inner.length >= 2) ||
+                (inner.startsWith("'") && inner.endsWith("'") && inner.length >= 2)
+            if (isQuoted) {
+                val unquotedName = inner.substring(1, inner.length - 1)
+                return FieldTagSyntax(
+                    name = unquotedName,
+                    typeText = parsedType?.typeText,
+                    optional = optional,
+                    visibility = visibility,
+                    description = fallbackDescription(parsedType, remainder),
+                    range = tokenRange(lineInfo, baseToken)
+                )
+            }
+            return FieldTagSyntax(
+                name = baseToken,
+                typeText = parsedType?.typeText,
+                optional = optional,
+                visibility = visibility,
+                isIndexed = true,
+                keyTypeText = inner.ifBlank { null },
+                description = fallbackDescription(parsedType, remainder),
+                range = tokenRange(lineInfo, baseToken)
+            )
+        }
         return FieldTagSyntax(
-            name = nameToken.removeSuffix("?"),
+            name = baseToken,
             typeText = parsedType?.typeText,
-            optional = nameToken.endsWith("?"),
+            optional = optional,
+            visibility = visibility,
             description = fallbackDescription(parsedType, remainder),
-            range = tokenRange(lineInfo, nameToken.removeSuffix("?"))
+            range = tokenRange(lineInfo, baseToken)
+        )
+    }
+
+    private fun parseCastTag(content: String, lineInfo: DocLineInfo): CastTagSyntax {
+        val (targetName, remainder) = splitTopLevelToken(content.trim())
+        val trimmedRem = remainder.trim()
+        val (mode, typeSource) = when {
+            trimmedRem.startsWith("+") -> CastMode.ADD to trimmedRem.drop(1).trim()
+            trimmedRem.startsWith("-") -> CastMode.REMOVE to trimmedRem.drop(1).trim()
+            else -> CastMode.REPLACE to trimmedRem
+        }
+        val parsedType = if (typeSource == "?") {
+            ParsedTypeText(typeText = "nil", description = "")
+        } else {
+            parseTypePrefix(typeSource)
+        }
+        return CastTagSyntax(
+            targetName = targetName,
+            typeText = parsedType?.typeText,
+            mode = mode,
+            description = fallbackDescription(parsedType, typeSource),
+            range = tokenRange(lineInfo, targetName)
+        )
+    }
+
+    private fun parseVarargTag(content: String, lineInfo: DocLineInfo): VarargTagSyntax {
+        val parsedType = parseTypePrefix(content)
+        return VarargTagSyntax(
+            typeText = parsedType?.typeText,
+            description = fallbackDescription(parsedType, content),
+            range = lineRange(lineInfo)
         )
     }
 
@@ -194,12 +332,21 @@ class DocCommentSyntaxParser {
                 return@mapNotNull null
             }
 
-            val colonIndex = indexOfTopLevelChar(trimmed, ':')
-            val name = if (colonIndex == -1) trimmed else trimmed.substring(0, colonIndex).trim()
+            val eqIndex = indexOfTopLevelChar(trimmed, '=')
+            val beforeEq = if (eqIndex == -1) trimmed else trimmed.substring(0, eqIndex).trim()
+            val defaultTypeText = if (eqIndex == -1) null else trimmed.substring(eqIndex + 1).trim().ifBlank { null }
+
+            val colonIndex = indexOfTopLevelChar(beforeEq, ':')
+            val rawName = if (colonIndex == -1) beforeEq else beforeEq.substring(0, colonIndex).trim()
+            val vararg = rawName.startsWith("...")
+            val name = if (vararg) rawName.removePrefix("...").trim() else rawName
+            val constraintText = if (colonIndex == -1) null else beforeEq.substring(colonIndex + 1).trim().ifBlank { null }
+
             GenericParameterSyntax(
                 name = name,
-                constraintText = trimmed.substring(colonIndex + 1).trim().ifBlank { null }
-                    .takeIf { colonIndex != -1 },
+                constraintText = constraintText,
+                defaultTypeText = defaultTypeText,
+                vararg = vararg,
                 range = tokenRange(lineInfo, name)
             )
         }
@@ -214,9 +361,10 @@ class DocCommentSyntaxParser {
 
         val parts = mutableListOf<String>()
         val current = StringBuilder()
-        // Open/close delimiter pairs by ASCII offset (< >, { }, [ ], ( ) all differ by 2),
-        // tracked per opener so a comma inside any open region never splits.
-        val depths = mutableMapOf<Char, Int>()
+        var angleDepth = 0
+        var braceDepth = 0
+        var bracketDepth = 0
+        var parenDepth = 0
         var inString = false
         var stringChar = '\u0000'
 
@@ -228,13 +376,14 @@ class DocCommentSyntaxParser {
             current.clear()
         }
 
-        text.forEachIndexed { index, char ->
+        for (index in 0 until text.length) {
+            val char = text[index]
             current.append(char)
             if (inString) {
                 if (char == stringChar && text.getOrNull(index - 1) != '\\') {
                     inString = false
                 }
-                return@forEachIndexed
+                continue
             }
 
             when (char) {
@@ -242,24 +391,29 @@ class DocCommentSyntaxParser {
                     inString = true
                     stringChar = char
                 }
-                in "<{[(" -> depths[char] = (depths[char] ?: 0) + 1
-                in ">}])" -> {
-                    val opener = (char.code - 2).toChar()
-                    depths[opener] = ((depths[opener] ?: 0) - 1).coerceAtLeast(0)
-                }
+                '<' -> angleDepth++
+                '>' -> if (angleDepth > 0) angleDepth--
+                '{' -> braceDepth++
+                '}' -> if (braceDepth > 0) braceDepth--
+                '[' -> bracketDepth++
+                ']' -> if (bracketDepth > 0) bracketDepth--
+                '(' -> parenDepth++
+                ')' -> if (parenDepth > 0) parenDepth--
                 ',' -> {
-                    val nextParameter = text.substring(index + 1).trimStart()
                     // Only braces/brackets/parens hard-block a split; an open `<` region
-                    // still splits when the next chunk looks like a parameter start.
+                    // splits ONLY when `<` is genuinely unclosed (malformed `T: Foo<, U`)
+                    // so valid multi-arg generics like `Lua.PatternCaptures<P, 'find', B>`
+                    // are never split on their inner commas.
                     val shouldSplit = when {
-                        (depths['{'] ?: 0) > 0 || (depths['['] ?: 0) > 0 || (depths['('] ?: 0) > 0 -> false
-                        (depths['<'] ?: 0) == 0 -> true
-                        else -> looksLikeGenericParameterStart(nextParameter)
+                        braceDepth > 0 || bracketDepth > 0 || parenDepth > 0 -> false
+                        angleDepth == 0 -> true
+                        else -> !hasClosingAngleAhead(text, index + 1, angleDepth) &&
+                            looksLikeGenericParameterStart(text, index + 1)
                     }
                     if (shouldSplit) {
                         current.setLength(current.length - 1)
                         flush()
-                        depths['<'] = 0
+                        angleDepth = 0
                     }
                 }
             }
@@ -269,14 +423,38 @@ class DocCommentSyntaxParser {
         return parts
     }
 
-    private fun looksLikeGenericParameterStart(text: String): Boolean {
-        val first = text.firstOrNull() ?: return false
-        return first == '_' || first.isLetter()
+    private fun hasClosingAngleAhead(text: String, fromIndex: Int, initialDepth: Int): Boolean {
+        var depth = initialDepth
+        var inStr = false
+        var strCh = '\u0000'
+        for (i in fromIndex until text.length) {
+            val c = text[i]
+            if (inStr) {
+                if (c == strCh && text.getOrNull(i - 1) != '\\') inStr = false
+                continue
+            }
+            when (c) {
+                '\'', '"' -> { inStr = true; strCh = c }
+                '<' -> depth++
+                '>' -> {
+                    depth--
+                    if (depth == 0) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun looksLikeGenericParameterStart(text: String, fromIndex: Int): Boolean {
+        var i = fromIndex
+        while (i < text.length && text[i].isWhitespace()) i++
+        val first = text.getOrNull(i) ?: return false
+        return first == '_' || first.isLetter() || (first == '.' && text.startsWith("...", i))
     }
 
     private fun parseAliasTag(content: String, lineInfo: DocLineInfo): AliasTagSyntax {
         val (nameToken, remainder) = splitTopLevelToken(content.trim())
-        val parsedType = parseTypePrefix(remainder)
+        val parsedType = parseMultiTypePrefix(remainder)
         val (name, declaredTypeParameters) = parseNamedTypeHeader(nameToken)
         return AliasTagSyntax(
             name = name,
@@ -294,9 +472,17 @@ class DocCommentSyntaxParser {
             return trimmed to emptyList()
         }
 
-        // splitTopLevelTypeText already trims each part and drops blanks.
-        return trimmed.substring(0, genericStart).trim() to
-            splitTopLevelTypeText(trimmed.substring(genericStart + 1, trimmed.length - 1), ',')
+        // splitTopLevelTypeText already trims each part and drops blanks; strip optional
+        // inline constraints/defaults/variadic prefix (`<F: table>`, `<T = any>`, `<...P>`).
+        val params = splitTopLevelTypeText(trimmed.substring(genericStart + 1, trimmed.length - 1), ',')
+            .mapNotNull { param ->
+                val eqIndex = indexOfTopLevelChar(param, '=')
+                val beforeEq = if (eqIndex == -1) param else param.substring(0, eqIndex).trim()
+                val colonIndex = indexOfTopLevelChar(beforeEq, ':')
+                val rawName = if (colonIndex == -1) beforeEq else beforeEq.substring(0, colonIndex).trim()
+                rawName.removePrefix("...").trim().ifEmpty { null }
+            }
+        return trimmed.substring(0, genericStart).trim() to params
     }
 
     private fun parseMethodTag(content: String, lineInfo: DocLineInfo): MethodTagSyntax {
@@ -329,8 +515,78 @@ class DocCommentSyntaxParser {
     private fun appendDescription(tag: DocTagSyntax, extra: String): DocTagSyntax {
         // Tags are built fresh inside a single parse and are not shared or hashed, so the
         // continuation lines can be merged in place instead of copying per concrete tag type.
-        tag.description = listOf(tag.description, extra).filter(String::isNotBlank).joinToString("\n")
+        tag.description = combineDescription(tag.description, extra)
         return tag
+    }
+
+    private fun combineDescription(existing: String, extra: String): String {
+        if (extra.isBlank()) return existing
+        if (existing.isBlank()) return extra
+        return "$existing\n$extra"
+    }
+
+    private fun appendUnionArm(tag: DocTagSyntax, line: String): DocTagSyntax {
+        val armBody = line.removePrefix("|+").removePrefix("|>").removePrefix("|").trim()
+        val parsedArm = parseTypePrefix(armBody) ?: return appendDescription(tag, line)
+        val armType = parsedArm.typeText
+        val armDesc = parsedArm.description.removePrefix("#").trim()
+
+        fun combineUnion(existing: String?): String =
+            if (existing.isNullOrBlank()) armType else "$existing | $armType"
+
+        return when (tag) {
+            is AliasTagSyntax -> tag.copy(
+                targetTypeText = combineUnion(tag.targetTypeText),
+                description = combineDescription(tag.description, armDesc)
+            )
+            is ParamTagSyntax -> tag.copy(
+                typeText = combineUnion(tag.typeText),
+                description = combineDescription(tag.description, armDesc)
+            )
+            is ReturnTagSyntax -> {
+                val updatedTypes = if (tag.typeTexts.isEmpty()) {
+                    listOf(armType)
+                } else {
+                    tag.typeTexts.dropLast(1) + "${tag.typeTexts.last()} | $armType"
+                }
+                tag.copy(
+                    typeTexts = updatedTypes,
+                    description = combineDescription(tag.description, armDesc)
+                )
+            }
+            is TypeTagSyntax -> tag.copy(
+                typeText = combineUnion(tag.typeText),
+                description = combineDescription(tag.description, armDesc)
+            )
+            is FieldTagSyntax -> tag.copy(
+                typeText = combineUnion(tag.typeText),
+                description = combineDescription(tag.description, armDesc)
+            )
+            else -> appendDescription(tag, line)
+        }
+    }
+
+    /**
+     * Parses a comma-separated list of type prefixes (e.g. `---@type boolean, string # desc`)
+     * in O(N) forward passes without quadratic backtracking or a word-count cap on trailing prose.
+     */
+    private fun parseMultiTypePrefix(text: String): ParsedTypeText? {
+        val first = parseTypePrefix(text) ?: return null
+        val types = StringBuilder(first.typeText)
+        var remainder = first.description
+
+        while (true) {
+            val trimmedRem = remainder.trimStart()
+            if (!trimmedRem.startsWith(",")) {
+                break
+            }
+            val afterComma = trimmedRem.drop(1).trimStart()
+            val next = parseTypePrefix(afterComma) ?: break
+            types.append(", ").append(next.typeText)
+            remainder = next.description
+        }
+
+        return ParsedTypeText(typeText = types.toString(), description = remainder.trim())
     }
 
     private fun parseTypePrefix(text: String): ParsedTypeText? {
@@ -340,20 +596,15 @@ class DocCommentSyntaxParser {
         }
 
         val parsed = runCatching { TypeSyntaxParser.parsePrefix(normalized) }.getOrNull() ?: return null
-        val recovered = parsed.remainder.trimStart().takeIf { it.startsWith("|") || it.startsWith("&") || it.startsWith(",") }
+        val trimmedRem = parsed.remainder.trimStart()
+        val recovered = trimmedRem.takeIf { it.startsWith("|") || it.startsWith("&") }
             ?.let { recoverOperatorDelimitedTypePrefix(normalized) }
         if (recovered != null) {
             return recovered
         }
 
         val remainder = parsed.remainder.trim()
-        val typeText = if (remainder.isEmpty()) {
-            normalized
-        } else if (normalized.endsWith(remainder)) {
-            normalized.substring(0, normalized.length - remainder.length).trimEnd()
-        } else {
-            normalized
-        }
+        val typeText = normalized.substring(0, parsed.endIndex).trimEnd()
 
         return typeText.takeIf(String::isNotBlank)?.let {
             ParsedTypeText(typeText = it, description = remainder)
@@ -403,17 +654,42 @@ class DocCommentSyntaxParser {
         return parsedType?.description ?: remainder.takeIf { it.isNotBlank() }.orEmpty()
     }
 
-    private fun stripVisibilityModifier(text: String): String {
+    private fun extractVisibilityModifier(text: String): Pair<String?, String> {
         val (firstToken, remainder) = splitTopLevelToken(text.trim())
-        return if (firstToken in setOf("public", "private", "protected", "package")) {
-            remainder
+        return if (firstToken in VISIBILITY_MODIFIERS) {
+            firstToken to remainder
         } else {
-            text
+            null to text
         }
     }
 
-    private fun normalizeCommentLine(rawLine: String): String =
-        rawLine.trim().removePrefix("---").removePrefix("--").removePrefix("-").trim()
+    /**
+     * Strips leading parenthesized EmmyLua/LuaLS attribute modifiers such as `(exact)`,
+     * `(partial)`, `(readonly)`, `(mutable)`, `(deferred)` from a tag body.
+     */
+    private fun stripLeadingParenAttributes(text: String): Pair<List<String>, String> {
+        var cursor = text
+        var attrs: MutableList<String>? = null
+        while (cursor.startsWith("(")) {
+            val closeIdx = cursor.indexOf(')')
+            if (closeIdx <= 1) break
+            val inner = cursor.substring(1, closeIdx)
+            val rest = cursor.substring(closeIdx + 1).trimStart()
+            if (rest.isEmpty()) break
+            // Attributes are comma-separated identifiers like `(exact)` or `(partial, exact)`.
+            val parts = inner.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.isEmpty() || !parts.all { part -> part.all { it.isLetterOrDigit() || it == '_' || it == '-' } }) {
+                break
+            }
+            if (attrs == null) attrs = mutableListOf()
+            attrs.addAll(parts)
+            cursor = rest
+        }
+        return (attrs ?: emptyList()) to cursor
+    }
+
+    private fun normalizeCommentLine(trimmedRaw: String): String =
+        trimmedRaw.removePrefix("---").removePrefix("--").removePrefix("-").trim()
 
     private fun lineRange(lineInfo: DocLineInfo): Range {
         return Range(

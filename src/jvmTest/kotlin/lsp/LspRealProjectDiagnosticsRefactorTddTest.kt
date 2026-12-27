@@ -315,11 +315,11 @@ class LspRealProjectDiagnosticsRefactorTddTest {
     }
 
     @Test
-    fun code_action_is_not_advertised_until_collector_implements_quick_fixes() {
+    fun code_action_advertises_quick_fix_capability() {
         val caps = LuaLanguageService().initialize(InitializeParams()).capabilities
-        // Adversarial audit: the collector returns an empty list; advertising a lightbulb
-        // that can never produce an action violates the fail-closed policy.
-        assertNull(caps.codeActionProvider)
+        assertNotNull(caps.codeActionProvider)
+        assertTrue(caps.codeActionProvider.isRight)
+        assertEquals(listOf(CodeActionKind.QuickFix), caps.codeActionProvider.right.codeActionKinds)
     }
 
     // -------------------------------------------------------------------------
@@ -439,9 +439,10 @@ class LspRealProjectDiagnosticsRefactorTddTest {
     }
 
     @Test
-    fun multi_file_export_rename_stays_same_file_or_empty() {
+    fun multi_file_export_rename_updates_provider_and_consumer_without_unrelated_files() {
         val root = tempWorkspace("rename-export")
-        root.resolve("dep.lua").writeText(
+        val depPath = root.resolve("dep.lua")
+        depPath.writeText(
             """
             local M = {}
             M.value = 1
@@ -457,18 +458,24 @@ class LspRealProjectDiagnosticsRefactorTddTest {
             """.trimIndent()
         )
         val service = initializedService(root)
+        val depUri = depPath.toUri().toString()
         val mainUri = mainPath.toUri().toString()
         service.didOpen(openParams(mainUri, mainPath.toFile().readText(), version = 1))
         val source = mainPath.toFile().readText()
         val edit = service.rename(
             RenameParams(TextDocumentIdentifier(mainUri), positionOf(source, "value", 1), "amount")
         )
-        val changes = edit.changes
-        if (changes != null && changes.isNotEmpty()) {
-            assertTrue(
-                changes.keys.all { it == mainUri || it.endsWith("main.lua") },
-                "rename must not invent unsafe multi-file export edits; keys=${changes.keys}"
-            )
+        val changes = edit.changes.orEmpty()
+        assertTrue(changes.containsKey(mainUri), "Expected consumer main.lua edits; keys=${changes.keys}")
+        assertTrue(changes.containsKey(depUri), "Expected provider dep.lua edits; keys=${changes.keys}")
+        assertTrue(
+            changes.keys.all { it == mainUri || it == depUri },
+            "rename must not invent unrelated file edits; keys=${changes.keys}"
+        )
+        changes.values.flatten().forEach { textEdit ->
+            assertEquals("amount", textEdit.newText)
+            assertEquals(textEdit.range.start.line, textEdit.range.end.line)
+            assertEquals("value".length, textEdit.range.end.character - textEdit.range.start.character)
         }
     }
 

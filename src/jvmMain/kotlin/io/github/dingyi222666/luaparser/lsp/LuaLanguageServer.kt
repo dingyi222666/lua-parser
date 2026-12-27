@@ -98,18 +98,20 @@ class LuaLanguageServer(
     }
 
     override fun initialize(params: InitializeParams): CompletableFuture<InitializeResult> {
-        val clientSupportsWorkDoneProgress = params.capabilities
-            ?.window
-            ?.workDoneProgress == true
-        System.err.println("LSP-DEVICE: client window.workDoneProgress=$clientSupportsWorkDoneProgress")
-        System.err.println("LSP-DEVICE: initialize entered, state=$lifecycleState")
+        lspDeviceLog {
+            val clientSupportsWorkDoneProgress = params.capabilities
+                ?.window
+                ?.workDoneProgress == true
+            "LSP-DEVICE: client window.workDoneProgress=$clientSupportsWorkDoneProgress"
+        }
+        lspDeviceLog { "LSP-DEVICE: initialize entered, state=$lifecycleState" }
         return synchronized(lifecycleLock) {
             when (lifecycleState) {
                 LifecycleState.CREATED -> {
                     try {
-                        val t0 = System.currentTimeMillis()
+                        val t0 = if (DEBUG_LSP_DEVICE) System.currentTimeMillis() else 0L
                         val result = languageService.initialize(params)
-                        System.err.println("LSP-DEVICE: languageService.initialize done in ${System.currentTimeMillis() - t0}ms")
+                        lspDeviceLog { "LSP-DEVICE: languageService.initialize done in ${System.currentTimeMillis() - t0}ms" }
                         lifecycleState = LifecycleState.INITIALIZED
                         CompletableFuture.completedFuture(result)
                     } catch (throwable: Throwable) {

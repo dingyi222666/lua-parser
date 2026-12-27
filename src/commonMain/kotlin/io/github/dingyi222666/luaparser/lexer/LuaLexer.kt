@@ -1,33 +1,39 @@
 package io.github.dingyi222666.luaparser.lexer
 
-import io.github.dingyi222666.luaparser.util.TrieTree
 import kotlin.jvm.JvmOverloads
 
 
 class LuaLexer @JvmOverloads constructor(
     source: CharSequence,
-    private val supportAndroLuaKeywords: Boolean = true
+    private val supportAndroLuaKeywords: Boolean = true,
+    private val maxUnicodeEscapeCodePoint: Long = 0x10FFFFL,
+    private val allowFirstLineHashComment: Boolean = false
 ) {
 
     /**
      * Source buffer with a single leading UTF-8 BOM (`U+FEFF`) stripped when present.
-     * Editors/Android buffers often ship a BOM; stripping keeps shebang (`#!` at offset 0)
-     * and identifiers (`local`/`print`) from gluing the BOM into a NAME token.
-     * Mid-buffer `U+FEFF` is left unchanged.
+     * Stored as a concrete [String] so hot character loops use direct indexed access
+     * instead of interface dispatch through [CharSequence.get].
      */
-    private val source: CharSequence =
-        if (source.isNotEmpty() && source[0] == BOM_CHAR) {
-            source.subSequence(1, source.length)
+    private val source: String = run {
+        val raw = if (source is String) source else source.toString()
+        if (raw.isNotEmpty() && raw[0] == BOM_CHAR) {
+            raw.substring(1)
         } else {
-            source
+            raw
         }
+    }
 
-    private val bufferLen = this.source.length;
+    private val bufferLen = this.source.length
 
     private var offset = 0
+    // Tracks whether the most recently scanned token span could contain `\r` or `\n`.
+    // Single-line tokens (keywords, identifiers, numbers, punctuation, spaces) advance
+    // `tokenColumn += tokenLength` in O(1) instead of re-scanning every character.
+    private var lastTokenMayContainNewline = false
 
     // Note: no cached last-token-type field — the type is returned per call and
-    // the wrapper (WrapperLuaLexer.LexerState.type) is the single source of truth.
+    // the wrapper (WrapperLuaLexer) is the single source of truth.
 
     var tokenLine = 1
         private set
@@ -40,205 +46,498 @@ class LuaLexer @JvmOverloads constructor(
         private set
 
     val tokenText: CharSequence
-        get() {
-            return source.subSequence(index, index + tokenLength)
+        get() = source.substring(index, index + tokenLength)
+
+    internal fun tokenTextSlice(start: Int, length: Int): String =
+        source.substring(start, start + length)
+
+    /**
+     * Computes the end line and 1-based end column of the token starting at
+     * ([startOffset], [startLine], 0-based [startColumn]) spanning [length] chars,
+     * packed into a [Long] (`high 32 = line`, `low 32 = 1-based column`).
+     */
+    internal fun computeMultilineTokenEnd(
+        startOffset: Int,
+        length: Int,
+        startLine: Int,
+        startColumn: Int
+    ): Long {
+        val src = source
+        val end = (startOffset + length).coerceAtMost(bufferLen)
+        var line = startLine
+        var col = startColumn
+        var prevCr = false
+        for (i in startOffset until end) {
+            when (src[i]) {
+                '\r' -> {
+                    prevCr = true
+                    line++
+                    col = 0
+                }
+                '\n' -> {
+                    if (prevCr) {
+                        prevCr = false
+                    } else {
+                        line++
+                        col = 0
+                    }
+                }
+                else -> {
+                    prevCr = false
+                    col++
+                }
+            }
         }
+        val oneBasedCol = if (col + 1 >= 1) col + 1 else 1
+        return (line.toLong() shl 32) or (oneBasedCol.toLong() and 0xFFFFFFFFL)
+    }
+
+    /**
+     * Same as [computeMultilineTokenEnd] but excludes trailing `\r` / `\n` line terminators
+     * (used for `SHORT_COMMENT`, `BLOCK_COMMENT`, and `DOC_COMMENT` so LF vs CRLF produces
+     * identical end positions for both comment nodes and enclosing blocks/chunks).
+     */
+    internal fun computeTrimmedMultilineTokenEnd(
+        startOffset: Int,
+        length: Int,
+        startLine: Int,
+        startColumn: Int
+    ): Long {
+        val src = source
+        var end = (startOffset + length).coerceAtMost(bufferLen)
+        while (end > startOffset && (src[end - 1] == '\r' || src[end - 1] == '\n')) {
+            end--
+        }
+        return computeMultilineTokenEnd(startOffset, end - startOffset, startLine, startColumn)
+    }
 
     fun hasLineBreakBeforeNextSignificantToken(fromIndex: Int): Boolean {
-        var offset = fromIndex
-        while (offset < bufferLen) {
-            when (val ch = source[offset]) {
-                ' ', '\t', '\u000C' -> offset++
+        val src = source
+        val len = bufferLen
+        var cursor = fromIndex
+        while (cursor < len) {
+            when (src[cursor]) {
+                ' ', '\t', '\u000C' -> cursor++
                 '\r', '\n' -> return true
-                else -> return isWhitespace(ch)
+                else -> return false
             }
         }
         return false
     }
 
-    fun nextToken(): LuaTokenTypes {
-        var r = false
-        for (i in offset..<offset + tokenLength) {
-            when (val ch = source[i]) {
-                '\r' -> { r = true; tokenLine++; tokenColumn = 0 }
-                // CRLF pairs count as one logical newline.
-                '\n' -> if (r) r = false else { tokenLine++; tokenColumn = 0 }
-                else -> { r = false; tokenColumn++ }
+    /**
+     * Fast path for [WrapperLuaLexer] when no replay tokens are queued: skips all
+     * spaces, tabs, form-feeds, and line terminators in a tight local loop so
+     * [nextToken] is called only once per significant token (and stays compact
+     * enough for HotSpot JIT inlining).
+     */
+    internal fun nextSignificantToken(): LuaTokenTypes {
+        val src = source
+        val len = bufferLen
+        val prevLen = tokenLength
+        var off = offset
+        var line = tokenLine
+        var col = tokenColumn
+
+        if (prevLen > 0) {
+            if (lastTokenMayContainNewline) {
+                var r = false
+                val end = off + prevLen
+                for (i in off..<end) {
+                    when (src[i]) {
+                        '\r' -> { r = true; line++; col = 0 }
+                        '\n' -> if (r) r = false else { line++; col = 0 }
+                        else -> { r = false; col++ }
+                    }
+                }
+            } else {
+                col += prevLen
+            }
+            off += prevLen
+        }
+
+        while (off < len) {
+            when (src[off]) {
+                ' ', '\t', '\u000C' -> { off++; col++ }
+                '\n' -> { off++; line++; col = 0 }
+                '\r' -> {
+                    off++
+                    if (off < len && src[off] == '\n') off++
+                    line++
+                    col = 0
+                }
+                else -> break
             }
         }
 
-        index += tokenLength
-        offset += tokenLength
+        offset = off
+        index = off
+        tokenLine = line
+        tokenColumn = col
+        tokenLength = 0
+        lastTokenMayContainNewline = false
 
-        if (offset >= bufferLen) {
+        if (off >= len) {
+            return LuaTokenTypes.EOF
+        }
+        return nextToken()
+    }
+
+    fun nextToken(): LuaTokenTypes {
+        val src = source
+        val len = bufferLen
+        val prevLen = tokenLength
+        if (prevLen > 0) {
+            if (lastTokenMayContainNewline) {
+                var r = false
+                val end = offset + prevLen
+                var line = tokenLine
+                var col = tokenColumn
+                for (i in offset..<end) {
+                    when (src[i]) {
+                        '\r' -> { r = true; line++; col = 0 }
+                        // CRLF pairs count as one logical newline.
+                        '\n' -> if (r) r = false else { line++; col = 0 }
+                        else -> { r = false; col++ }
+                    }
+                }
+                tokenLine = line
+                tokenColumn = col
+            } else {
+                tokenColumn += prevLen
+            }
+            index += prevLen
+            offset += prevLen
+        }
+
+        val off = offset
+        if (off >= len) {
             tokenLength = 0
+            lastTokenMayContainNewline = false
             return LuaTokenTypes.EOF
         }
 
-        val ch = source[offset]
+        val ch = src[off]
         tokenLength = 1
+        lastTokenMayContainNewline = false
 
-        return when {
+        return when (ch) {
             // Non-newline whitespace only. `\r`/`\n` must not enter this branch or CRLF
-            // becomes two tokens and the per-token line pass double-counts lines
-            // (`\r` then `\n` each advance tokenLine because the CRLF latch resets).
-            isNotNewLineWhiteSpace(ch) -> {
-                while (offset + tokenLength < bufferLen &&
-                    chatAtOrNull(offset + tokenLength)?.let { isNotNewLineWhiteSpace(it) } == true
-                ) {
-                    tokenLength++
+            // becomes two tokens and the per-token line pass double-counts lines.
+            ' ', '\t', '\u000C' -> {
+                var cursor = off + 1
+                while (cursor < len) {
+                    val next = src[cursor]
+                    if (next == ' ' || next == '\t' || next == '\u000C') {
+                        cursor++
+                    } else {
+                        break
+                    }
                 }
+                tokenLength = cursor - off
                 LuaTokenTypes.WHITE_SPACE
             }
 
-            isIdentifierStart(ch) -> scanIdentifier(ch)
-            isPrimeDigit(ch) -> scanNumber(ch)
             // Dedicated NEW_LINE path: LF alone, CR alone, or CRLF as one logical newline.
-            ch == '\n' -> LuaTokenTypes.NEW_LINE
-            ch == '\r' -> {
-                scanNewline()
+            '\n' -> {
+                lastTokenMayContainNewline = true
+                LuaTokenTypes.NEW_LINE
+            }
+            '\r' -> {
+                if (off + 1 < len && src[off + 1] == '\n') {
+                    tokenLength = 2
+                }
+                lastTokenMayContainNewline = true
                 LuaTokenTypes.NEW_LINE
             }
 
-            ch == ';' -> LuaTokenTypes.SEMI
-            ch == '(' -> LuaTokenTypes.LPAREN
-            ch == ')' -> LuaTokenTypes.RPAREN
-            ch == '[' -> {
-                val next = chatAtOrNull()
-                if (next == '=' || next == '[') {
-                    scanLongBracket(offset, LuaTokenTypes.LONG_STRING, LuaTokenTypes.LBRACK)
+            in 'a'..'z', in 'A'..'Z', '_', '$' -> scanIdentifier()
+            in '0'..'9' -> scanNumber(ch)
+
+            ';' -> LuaTokenTypes.SEMI
+            '(' -> LuaTokenTypes.LPAREN
+            ')' -> LuaTokenTypes.RPAREN
+            '[' -> {
+                val next = if (off + 1 < len) src[off + 1].code else -1
+                if (next == '='.code || next == '['.code) {
+                    lastTokenMayContainNewline = true
+                    scanLongBracket(off, LuaTokenTypes.LONG_STRING, LuaTokenTypes.LBRACK)
                 } else {
                     LuaTokenTypes.LBRACK
                 }
             }
 
-            ch == ']' -> LuaTokenTypes.RBRACK
-            ch == '{' -> LuaTokenTypes.LCURLY
-            ch == '}' -> LuaTokenTypes.RCURLY
-            ch == ',' -> LuaTokenTypes.COMMA
+            ']' -> LuaTokenTypes.RBRACK
+            '{' -> LuaTokenTypes.LCURLY
+            '}' -> LuaTokenTypes.RCURLY
+            ',' -> LuaTokenTypes.COMMA
             // AndroLua / Android-Lua accept C-style `!=` as inequality (main2.lua).
             // Bare `!` remains unary NOT (shebang mid-file splits, C-style not).
-            ch == '!' -> scanTwoOperator(LuaTokenTypes.NOT, LuaTokenTypes.NE, '=')
-            ch == '+' -> scanTwoOperator(LuaTokenTypes.PLUS, LuaTokenTypes.ADD_ASSIGN, '=')
-            ch == '*' -> scanTwoOperator(LuaTokenTypes.MULT, LuaTokenTypes.MUL_ASSIGN, '=')
-            ch == '/' -> scanDIV()
-            ch == '=' -> scanTwoOperator(LuaTokenTypes.ASSIGN, LuaTokenTypes.EQ, '=')
-            ch == '^' -> LuaTokenTypes.EXP
-            ch == '%' -> LuaTokenTypes.MOD
-            ch == '~' -> scanTwoOperator(LuaTokenTypes.BIT_TILDE, LuaTokenTypes.NE, '=')
-            // AndroLua / Android-Lua accept C-style `&&` as logical and (file.lua).
-            // Bare `&` remains bitwise AND.
-            ch == '&' -> scanTwoOperator(LuaTokenTypes.BIT_AND, LuaTokenTypes.AND, '&')
-            // AndroLua / Android-Lua accept C-style `||` as logical or.
-            // Bare `|` remains bitwise OR.
-            ch == '|' -> scanTwoOperator(LuaTokenTypes.BIT_OR, LuaTokenTypes.OR, '|')
-            ch == '>' -> scanAngleOperator(LuaTokenTypes.GT, LuaTokenTypes.GE, LuaTokenTypes.BIT_RTRT, '>')
-            ch == '<' -> scanAngleOperator(LuaTokenTypes.LT, LuaTokenTypes.LE, LuaTokenTypes.BIT_LTLT, '<')
-
-            ch == '.' -> when {
-                chatAtOrNull() == '.' -> when (chatAtOrNull(offset + tokenLength + 1)) {
-                    '.' -> {
-                        tokenLength += 2
-                        LuaTokenTypes.ELLIPSIS
-                    }
-                    else -> {
-                        tokenLength++
-                        LuaTokenTypes.CONCAT
-                    }
+            '!' -> scanTwoOperator(LuaTokenTypes.NOT, LuaTokenTypes.NE, '=')
+            '+' -> scanTwoOperator(LuaTokenTypes.PLUS, LuaTokenTypes.ADD_ASSIGN, '=')
+            '*' -> scanTwoOperator(LuaTokenTypes.MULT, LuaTokenTypes.MUL_ASSIGN, '=')
+            '/' -> scanDIV()
+            '=' -> scanTwoOperator(LuaTokenTypes.ASSIGN, LuaTokenTypes.EQ, '=')
+            '^' -> scanTwoOperator(LuaTokenTypes.EXP, LuaTokenTypes.EXP_ASSIGN, '=')
+            '%' -> scanTwoOperator(LuaTokenTypes.MOD, LuaTokenTypes.MOD_ASSIGN, '=')
+            '~' -> scanTwoOperator(LuaTokenTypes.BIT_TILDE, LuaTokenTypes.NE, '=')
+            // AndroLua / Android-Lua accept C-style `&&` as logical and (file.lua)
+            // and `&=` as compound bitwise AND assignment. Bare `&` remains bitwise AND.
+            '&' -> when (peekChar()) {
+                '&'.code -> {
+                    tokenLength = 2
+                    LuaTokenTypes.AND
                 }
 
-                chatAtOrNull()?.let { isPrimeDigit(it) } == true -> {
-                    scanDigits { isPrimeDigit(it) }
-                    if (scanDecimalExponentIfPresent()) LuaTokenTypes.NUMBER else LuaTokenTypes.BAD_CHARACTER
+                '='.code -> {
+                    tokenLength = 2
+                    LuaTokenTypes.BIT_AND_ASSIGN
                 }
 
-                else -> LuaTokenTypes.DOT
+                else -> LuaTokenTypes.BIT_AND
+            }
+            // AndroLua / Android-Lua accept C-style `||` as logical or
+            // and `|=` as compound bitwise OR assignment. Bare `|` remains bitwise OR.
+            '|' -> when (peekChar()) {
+                '|'.code -> {
+                    tokenLength = 2
+                    LuaTokenTypes.OR
+                }
+
+                '='.code -> {
+                    tokenLength = 2
+                    LuaTokenTypes.BIT_OR_ASSIGN
+                }
+
+                else -> LuaTokenTypes.BIT_OR
+            }
+            '>' -> scanAngleOperator(
+                LuaTokenTypes.GT,
+                LuaTokenTypes.GE,
+                LuaTokenTypes.BIT_RTRT,
+                LuaTokenTypes.SHR_ASSIGN,
+                '>'
+            )
+            '<' -> scanAngleOperator(
+                LuaTokenTypes.LT,
+                LuaTokenTypes.LE,
+                LuaTokenTypes.BIT_LTLT,
+                LuaTokenTypes.SHL_ASSIGN,
+                '<'
+            )
+
+            '.' -> {
+                val next = if (off + 1 < len) src[off + 1].code else -1
+                when {
+                    next == '.'.code -> when (if (off + 2 < len) src[off + 2].code else -1) {
+                        '.'.code -> {
+                            tokenLength = 3
+                            LuaTokenTypes.ELLIPSIS
+                        }
+
+                        '='.code -> {
+                            tokenLength = 3
+                            LuaTokenTypes.CONCAT_ASSIGN
+                        }
+
+                        else -> {
+                            tokenLength = 2
+                            LuaTokenTypes.CONCAT
+                        }
+                    }
+
+                    next in '0'.code..'9'.code -> {
+                        scanDecimalDigits()
+                        if (scanDecimalExponentIfPresent()) LuaTokenTypes.NUMBER else LuaTokenTypes.BAD_CHARACTER
+                    }
+
+                    else -> LuaTokenTypes.DOT
+                }
             }
 
-            ch == '"' || ch == '\'' -> scanString(ch)
-            ch == '#' -> {
-                if (offset == 0 && chatAtOrNull() == '!') {
-                    tokenLength++
-                    while (offset + tokenLength < bufferLen) {
-                        val shebangChar = charAt()
+            '"', '\'' -> {
+                lastTokenMayContainNewline = true
+                scanString(ch)
+            }
+            '#' -> {
+                if (off == 0 && (peekChar() == '!'.code || allowFirstLineHashComment)) {
+                    var cursor = off + 1
+                    while (cursor < len) {
+                        val shebangChar = src[cursor]
                         if (shebangChar == '\n' || shebangChar == '\r') {
                             break
                         }
-                        tokenLength++
+                        cursor++
                     }
+                    tokenLength = cursor - off
                     LuaTokenTypes.SHEBANG_CONTENT
                 } else {
                     LuaTokenTypes.GETN
                 }
             }
-            ch == ':' -> scanTwoOperator(LuaTokenTypes.COLON, LuaTokenTypes.DOUBLE_COLON, ':')
+            ':' -> scanTwoOperator(LuaTokenTypes.COLON, LuaTokenTypes.DOUBLE_COLON, ':')
 
-            ch == '-' -> when (chatAtOrNull()) {
-                '-' -> {
-                    tokenLength++
+            '-' -> when (if (off + 1 < len) src[off + 1].code else -1) {
+                '-'.code -> {
+                    tokenLength = 2
+                    lastTokenMayContainNewline = true
                     scanComment()
                 }
 
-                '=' -> {
-                    tokenLength++
+                '='.code -> {
+                    tokenLength = 2
                     LuaTokenTypes.SUB_ASSIGN
                 }
 
                 else -> LuaTokenTypes.MINUS
             }
 
-            else -> LuaTokenTypes.BAD_CHARACTER
+            else -> if (ch >= '\u0080') scanIdentifier() else LuaTokenTypes.BAD_CHARACTER
         }
 
     }
 
-    private fun scanIdentifier(char: Char): LuaTokenTypes {
-        var ch = char
-        var n: TrieTree.Node<LuaTokenTypes>? = keywords.root.map.get(ch)
-        while (offset + tokenLength < bufferLen && isIdentifierPart(
-                source[offset + tokenLength].also { ch = it })
-        ) {
-            tokenLength++
-            n = n?.map?.get(ch)
+    private fun scanIdentifier(): LuaTokenTypes {
+        val src = source
+        val len = bufferLen
+        val flags = ASCII_FLAGS
+        var cursor = offset + 1
+        while (cursor < len) {
+            val c = src[cursor].code
+            if (c < 128) {
+                if ((flags[c].toInt() and FLAG_ID_PART) == 0) break
+            }
+            cursor++
         }
-        val token = n?.token ?: LuaTokenTypes.NAME
-        return if (supportAndroLuaKeywords || !isAndroLuaKeyword(token)) token else LuaTokenTypes.NAME
+        val idLen = cursor - offset
+        tokenLength = idLen
+        return matchKeyword(offset, idLen)
+    }
+
+    /**
+     * Zero-allocation keyword dispatch by token length and leading character.
+     * Replaces the former [TrieTree] per-char hash-map walk; preserves every Lua 5.3/5.4
+     * and [supportAndroLuaKeywords]-gated keyword identically.
+     */
+    private fun matchKeyword(start: Int, length: Int): LuaTokenTypes {
+        val src = source
+        return when (length) {
+            2 -> when (src[start]) {
+                'o' -> if (src[start + 1] == 'r') LuaTokenTypes.OR else LuaTokenTypes.NAME
+                'i' -> when (src[start + 1]) {
+                    'f' -> LuaTokenTypes.IF
+                    'n' -> LuaTokenTypes.IN
+                    else -> LuaTokenTypes.NAME
+                }
+                'd' -> if (src[start + 1] == 'o') LuaTokenTypes.DO else LuaTokenTypes.NAME
+                else -> LuaTokenTypes.NAME
+            }
+            3 -> when (src[start]) {
+                'a' -> if (src[start + 1] == 'n' && src[start + 2] == 'd') LuaTokenTypes.AND else LuaTokenTypes.NAME
+                'f' -> if (src[start + 1] == 'o' && src[start + 2] == 'r') LuaTokenTypes.FOR else LuaTokenTypes.NAME
+                'n' -> when {
+                    src[start + 1] == 'i' && src[start + 2] == 'l' -> LuaTokenTypes.NIL
+                    src[start + 1] == 'o' && src[start + 2] == 't' -> LuaTokenTypes.NOT
+                    else -> LuaTokenTypes.NAME
+                }
+                'e' -> if (src[start + 1] == 'n' && src[start + 2] == 'd') LuaTokenTypes.END else LuaTokenTypes.NAME
+                else -> LuaTokenTypes.NAME
+            }
+            4 -> when (src[start]) {
+                'e' -> if (matchesRest(start, "else")) LuaTokenTypes.ELSE else LuaTokenTypes.NAME
+                't' -> when {
+                    matchesRest(start, "true") -> LuaTokenTypes.TRUE
+                    matchesRest(start, "then") -> LuaTokenTypes.THEN
+                    else -> LuaTokenTypes.NAME
+                }
+                'g' -> if (matchesRest(start, "goto")) LuaTokenTypes.GOTO else LuaTokenTypes.NAME
+                'c' -> if (supportAndroLuaKeywords && matchesRest(start, "case")) LuaTokenTypes.CASE else LuaTokenTypes.NAME
+                'w' -> if (supportAndroLuaKeywords && matchesRest(start, "when")) LuaTokenTypes.WHEN else LuaTokenTypes.NAME
+                else -> LuaTokenTypes.NAME
+            }
+            5 -> when (src[start]) {
+                'b' -> if (matchesRest(start, "break")) LuaTokenTypes.BREAK else LuaTokenTypes.NAME
+                'w' -> if (matchesRest(start, "while")) LuaTokenTypes.WHILE else LuaTokenTypes.NAME
+                'l' -> if (matchesRest(start, "local")) LuaTokenTypes.LOCAL else LuaTokenTypes.NAME
+                'f' -> if (matchesRest(start, "false")) LuaTokenTypes.FALSE else LuaTokenTypes.NAME
+                'u' -> if (matchesRest(start, "until")) LuaTokenTypes.UNTIL else LuaTokenTypes.NAME
+                else -> LuaTokenTypes.NAME
+            }
+            6 -> when (src[start]) {
+                'r' -> when {
+                    matchesRest(start, "return") -> LuaTokenTypes.RETURN
+                    matchesRest(start, "repeat") -> LuaTokenTypes.REPEAT
+                    else -> LuaTokenTypes.NAME
+                }
+                'e' -> if (matchesRest(start, "elseif")) LuaTokenTypes.ELSEIF else LuaTokenTypes.NAME
+                's' -> if (supportAndroLuaKeywords && matchesRest(start, "switch")) LuaTokenTypes.SWITCH else LuaTokenTypes.NAME
+                'l' -> if (supportAndroLuaKeywords && matchesRest(start, "lambda")) LuaTokenTypes.LAMBDA else LuaTokenTypes.NAME
+                else -> LuaTokenTypes.NAME
+            }
+            7 -> if (supportAndroLuaKeywords && src[start] == 'd' && matchesRest(start, "default")) {
+                LuaTokenTypes.DEFAULT
+            } else {
+                LuaTokenTypes.NAME
+            }
+            8 -> when (src[start]) {
+                'f' -> if (matchesRest(start, "function")) LuaTokenTypes.FUNCTION else LuaTokenTypes.NAME
+                'c' -> if (supportAndroLuaKeywords && matchesRest(start, "continue")) LuaTokenTypes.CONTINUE else LuaTokenTypes.NAME
+                else -> LuaTokenTypes.NAME
+            }
+            else -> LuaTokenTypes.NAME
+        }
+    }
+
+    private fun matchesRest(start: Int, expected: String): Boolean {
+        val src = source
+        for (i in 1 until expected.length) {
+            if (src[start + i] != expected[i]) return false
+        }
+        return true
     }
 
 
     private fun scanString(start: Char): LuaTokenTypes {
-        while (offset + tokenLength < bufferLen) {
-            val ch = charAt()
-            when (ch) {
-                start -> {
-                    tokenLength++
-                    return LuaTokenTypes.STRING
-                }
-                // escape
-                '\\' -> {
-                    if (!scanStringEscape()) {
-                        return LuaTokenTypes.BAD_CHARACTER
-                    }
-                }
-
-                '\n', '\r' -> return LuaTokenTypes.BAD_CHARACTER
-
-                else -> tokenLength++
+        val src = source
+        val len = bufferLen
+        val off = offset
+        var cursor = off + 1
+        while (cursor < len) {
+            val ch = src[cursor]
+            if (ch == start) {
+                tokenLength = cursor + 1 - off
+                return LuaTokenTypes.STRING
             }
+            if (ch == '\\') {
+                tokenLength = cursor - off
+                if (!scanStringEscape()) {
+                    return LuaTokenTypes.BAD_CHARACTER
+                }
+                cursor = off + tokenLength
+                continue
+            }
+            if (ch == '\n' || ch == '\r') {
+                tokenLength = cursor - off
+                return LuaTokenTypes.BAD_CHARACTER
+            }
+            cursor++
         }
 
+        tokenLength = len - off
         return LuaTokenTypes.BAD_CHARACTER
     }
 
     private fun scanStringEscape(): Boolean {
+        val src = source
+        val len = bufferLen
         val escapeOffset = offset + tokenLength
         val nextOffset = escapeOffset + 1
-        if (nextOffset >= bufferLen) {
+        if (nextOffset >= len) {
             tokenLength++
             return false
         }
 
-        return when (val next = source[nextOffset]) {
+        return when (val next = src[nextOffset]) {
             'a', 'b', 'f', 'n', 'r', 't', 'v', '\'', '"', '\\' -> {
                 tokenLength += 2
                 true
@@ -247,24 +546,25 @@ class LuaLexer @JvmOverloads constructor(
             '\n', '\r' -> {
                 // `\` followed by a line terminator: CRLF pairs are one logical escape.
                 val paired = if (next == '\n') '\r' else '\n'
-                tokenLength += if (nextOffset + 1 < bufferLen && source[nextOffset + 1] == paired) 3 else 2
+                tokenLength += if (nextOffset + 1 < len && src[nextOffset + 1] == paired) 3 else 2
                 true
             }
 
             'z' -> {
-                tokenLength += 2
-                while (offset + tokenLength < bufferLen && isWhitespace(source[offset + tokenLength])) {
-                    tokenLength++
+                var cursor = nextOffset + 1
+                while (cursor < len && isWhitespace(src[cursor])) {
+                    cursor++
                 }
+                tokenLength = cursor - offset
                 true
             }
 
             'x' -> {
-                if (nextOffset + 2 >= bufferLen ||
-                    !isHexDigit(source[nextOffset + 1]) ||
-                    !isHexDigit(source[nextOffset + 2])
+                if (nextOffset + 2 >= len ||
+                    !isHexDigit(src[nextOffset + 1]) ||
+                    !isHexDigit(src[nextOffset + 2])
                 ) {
-                    tokenLength = (nextOffset + 1 - offset).coerceAtMost(bufferLen - offset)
+                    tokenLength = (nextOffset + 1 - offset).coerceAtMost(len - offset)
                     false
                 } else {
                     tokenLength += 4
@@ -275,17 +575,18 @@ class LuaLexer @JvmOverloads constructor(
             'u' -> scanUnicodeEscape(nextOffset)
 
             in '0'..'9' -> {
-                tokenLength += 2
+                var value = next - '0'
+                var cursor = nextOffset + 1
                 var digits = 1
-                while (digits < 3 &&
-                    offset + tokenLength < bufferLen &&
-                    source[offset + tokenLength] in '0'..'9'
-                ) {
-                    tokenLength++
+                while (digits < 3 && cursor < len) {
+                    val d = src[cursor]
+                    if (d !in '0'..'9') break
+                    value = value * 10 + (d - '0')
+                    cursor++
                     digits++
                 }
-                val value = source.substring(nextOffset, nextOffset + digits).toIntOrNull()
-                value != null && value <= 0xFF
+                tokenLength = cursor - offset
+                value <= 0xFF
             }
 
             else -> {
@@ -296,43 +597,58 @@ class LuaLexer @JvmOverloads constructor(
     }
 
     private fun scanUnicodeEscape(uOffset: Int): Boolean {
+        val src = source
+        val len = bufferLen
         var cursor = uOffset + 1
-        if (cursor >= bufferLen || source[cursor] != '{') {
-            tokenLength = (cursor - offset).coerceAtMost(bufferLen - offset)
+        if (cursor >= len || src[cursor] != '{') {
+            tokenLength = (cursor - offset).coerceAtMost(len - offset)
             return false
         }
 
         cursor++
         val firstDigit = cursor
-        while (cursor < bufferLen && isHexDigit(source[cursor])) {
+        while (cursor < len && isHexDigit(src[cursor])) {
             cursor++
         }
 
-        if (cursor == firstDigit || cursor >= bufferLen || source[cursor] != '}') {
-            tokenLength = (cursor - offset).coerceAtLeast(1).coerceAtMost(bufferLen - offset)
+        if (cursor == firstDigit || cursor >= len || src[cursor] != '}') {
+            tokenLength = (cursor - offset).coerceAtLeast(1).coerceAtMost(len - offset)
             return false
         }
 
         tokenLength = cursor + 1 - offset
-        val value = source.substring(firstDigit, cursor).toLongOrNull(16)
-        return value != null && value <= 0x10FFFF
+        var value = 0L
+        for (i in firstDigit until cursor) {
+            val ch = src[i]
+            val digit = when (ch) {
+                in '0'..'9' -> ch - '0'
+                in 'a'..'f' -> ch - 'a' + 10
+                else -> ch - 'A' + 10
+            }
+            value = (value shl 4) or digit.toLong()
+            if (value > maxUnicodeEscapeCodePoint) {
+                return false
+            }
+        }
+        return true
     }
 
 
     private fun scanComment(): LuaTokenTypes {
-        if (tokenLength + offset == bufferLen) {
+        val src = source
+        val len = bufferLen
+        if (tokenLength + offset == len) {
             return LuaTokenTypes.SHORT_COMMENT
         }
 
-        val next = charAt()
-
-        when (next) {
+        return when (src[offset + tokenLength]) {
             '[' -> {
                 val longBracketStart = offset + tokenLength
                 if (longBracketEqualsCount(longBracketStart) >= 0) {
-                    return scanLongBracket(longBracketStart, LuaTokenTypes.BLOCK_COMMENT, LuaTokenTypes.BAD_CHARACTER)
+                    scanLongBracket(longBracketStart, LuaTokenTypes.BLOCK_COMMENT, LuaTokenTypes.BAD_CHARACTER)
+                } else {
+                    scanShortComment()
                 }
-                return scanShortComment()
             }
             '-' -> {
                 // This is the third dash, so it's a doc comment
@@ -342,20 +658,20 @@ class LuaLexer @JvmOverloads constructor(
                 tokenLength = lineRestEnd(offset + tokenLength) - offset
 
                 // Look for continuation lines
-                while (offset + tokenLength < bufferLen) {
+                while (offset + tokenLength < len) {
                     var pos = offset + tokenLength
 
                     // Skip whitespace at start of line (`isNotNewLineWhiteSpace` already
                     // excludes the line terminators).
-                    while (pos < bufferLen && isNotNewLineWhiteSpace(source[pos])) {
+                    while (pos < len && isNotNewLineWhiteSpace(src[pos])) {
                         pos++
                     }
 
                     // Check for doc comment continuation (---)
-                    if (pos + 2 < bufferLen &&
-                        source[pos] == '-' &&
-                        source[pos + 1] == '-' &&
-                        source[pos + 2] == '-') {
+                    if (pos + 2 < len &&
+                        src[pos] == '-' &&
+                        src[pos + 1] == '-' &&
+                        src[pos + 2] == '-') {
 
                         // Include this line in token (through its line terminator)
                         tokenLength = lineRestEnd(pos + 3) - offset
@@ -364,11 +680,9 @@ class LuaLexer @JvmOverloads constructor(
                     }
                 }
 
-                return LuaTokenTypes.DOC_COMMENT
+                LuaTokenTypes.DOC_COMMENT
             }
-            else -> {
-                return scanShortComment()
-            }
+            else -> scanShortComment()
         }
     }
 
@@ -380,66 +694,60 @@ class LuaLexer @JvmOverloads constructor(
             return notLongBracket
         }
 
+        val src = source
+        val len = bufferLen
         var cursor = longBracketStart + equalsCount + 2
-        // Scan until the exact same-level close is found. Must not early-exit on a
-        // wrong-level close while scanning: a well-formed body may embed lower/higher
-        // closes before the true same-level terminator (e.g. [=[keep ]==] still]=]).
-        // BLOCK_COMMENT follows the exact same rule: real Lua block comments do NOT
-        // nest, so a comment ends at the FIRST same-level close. An inner same-level
-        // `[=*[` open inside a comment body is inert text, and
-        // `--[[ x [[\n--]] code_here() ]]` must end the comment at `--]]` and leave
-        // code_here() executable. The former BLOCK_COMMENT "nesting" heuristic
-        // (same-level open + later outer close => treat the whole span as one
-        // comment) silently changed program meaning and was also quadratic on
-        // unclosed comments (every same-level open without an outer close re-scanned
-        // the rest of the buffer). When no matching close exists (true unclosed or
-        // pure level-mismatch), the BAD_CHARACTER span consumes through EOF so
-        // lower-level close noise and trailing source are not re-lexed as
-        // RBRACK/EQ/NAME/print(...) (TASK-633 remainder-consume contract for
-        // parser.lexer long-bracket suites).
-        while (cursor < bufferLen) {
-            val closeLength = longBracketCloseLength(cursor, equalsCount)
-            if (closeLength > 0) {
-                tokenLength = cursor + closeLength - offset
-                return tokenType
+        // Scan until the exact same-level close is found (real Lua block comments do NOT nest).
+        while (cursor < len) {
+            if (src[cursor] == ']') {
+                val closeLength = longBracketCloseLength(cursor, equalsCount)
+                if (closeLength > 0) {
+                    tokenLength = cursor + closeLength - offset
+                    return tokenType
+                }
             }
-
             cursor++
         }
 
-        tokenLength = bufferLen - offset
+        tokenLength = len - offset
         return LuaTokenTypes.BAD_CHARACTER
     }
 
     private fun longBracketEqualsCount(start: Int): Int {
-        if (start >= bufferLen || source[start] != '[') {
+        val src = source
+        val len = bufferLen
+        if (start >= len || src[start] != '[') {
             return -1
         }
 
         var cursor = start + 1
         var equalsCount = 0
-        while (cursor < bufferLen && source[cursor] == '=') {
+        while (cursor < len && src[cursor] == '=') {
             cursor++
             equalsCount++
         }
 
-        return if (cursor < bufferLen && source[cursor] == '[') equalsCount else -1
+        return if (cursor < len && src[cursor] == '[') equalsCount else -1
     }
 
     private fun longBracketCloseLength(start: Int, equalsCount: Int): Int {
-        if (start >= bufferLen || source[start] != ']') {
+        val src = source
+        val len = bufferLen
+        if (start >= len || src[start] != ']') {
             return -1
         }
 
         var cursor = start + 1
-        repeat(equalsCount) {
-            if (cursor >= bufferLen || source[cursor] != '=') {
+        var remaining = equalsCount
+        while (remaining > 0) {
+            if (cursor >= len || src[cursor] != '=') {
                 return -1
             }
             cursor++
+            remaining--
         }
 
-        return if (cursor < bufferLen && source[cursor] == ']') equalsCount + 2 else -1
+        return if (cursor < len && src[cursor] == ']') equalsCount + 2 else -1
     }
 
     private fun scanShortComment(): LuaTokenTypes {
@@ -453,10 +761,12 @@ class LuaLexer @JvmOverloads constructor(
      * returns [bufferLen] when the line runs to EOF (no terminator).
      */
     private fun lineRestEnd(start: Int): Int {
+        val src = source
+        val len = bufferLen
         var pos = start
-        while (pos < bufferLen) {
-            when (source[pos]) {
-                '\r' -> return if (pos + 1 < bufferLen && source[pos + 1] == '\n') pos + 2 else pos + 1
+        while (pos < len) {
+            when (src[pos]) {
+                '\r' -> return if (pos + 1 < len && src[pos + 1] == '\n') pos + 2 else pos + 1
                 '\n' -> return pos + 1
                 else -> pos++
             }
@@ -464,13 +774,13 @@ class LuaLexer @JvmOverloads constructor(
         return pos
     }
 
-    private fun scanDIV(): LuaTokenTypes = when (chatAtOrNull()) {
-        '=' -> {
+    private fun scanDIV(): LuaTokenTypes = when (peekChar()) {
+        '='.code -> {
             tokenLength++
             LuaTokenTypes.DIV_ASSIGN
         }
 
-        '/' -> {
+        '/'.code -> {
             tokenLength++
             scanTwoOperator(LuaTokenTypes.DOUBLE_DIV, LuaTokenTypes.DOUBLE_DIV_ASSIGN, '=')
         }
@@ -481,7 +791,8 @@ class LuaLexer @JvmOverloads constructor(
     private fun scanTwoOperator(
         first: LuaTokenTypes, second: LuaTokenTypes, operator: Char
     ): LuaTokenTypes {
-        if (chatAtOrNull() == operator) {
+        val i = offset + tokenLength
+        if (i < bufferLen && source[i] == operator) {
             tokenLength++
             return second
         }
@@ -492,16 +803,17 @@ class LuaLexer @JvmOverloads constructor(
         single: LuaTokenTypes,
         assign: LuaTokenTypes,
         repeated: LuaTokenTypes,
+        repeatedAssign: LuaTokenTypes,
         operator: Char
-    ): LuaTokenTypes = when (chatAtOrNull()) {
-        '=' -> {
+    ): LuaTokenTypes = when (peekChar()) {
+        '='.code -> {
             tokenLength++
             assign
         }
 
-        operator -> {
+        operator.code -> {
             tokenLength++
-            repeated
+            scanTwoOperator(repeated, repeatedAssign, '=')
         }
 
         else -> single
@@ -509,40 +821,63 @@ class LuaLexer @JvmOverloads constructor(
 
     @Suppress("SameReturnValue")
     private fun scanNumber(char: Char): LuaTokenTypes {
-        if (char == '0' && offset + tokenLength < bufferLen && (charAt() == 'x' || charAt() == 'X')) {
-            tokenLength++
-            val leadingDigits = scanDigits { isHexDigit(it) }
-            var trailingDigits = 0
-
-            if (offset + tokenLength < bufferLen && charAt() == '.') {
+        val src = source
+        val len = bufferLen
+        if (char == '0' && offset + tokenLength < len) {
+            val next = src[offset + tokenLength]
+            if (next == 'x' || next == 'X') {
                 tokenLength++
-                trailingDigits = scanDigits { isHexDigit(it) }
-            }
+                val leadingDigits = scanHexDigits()
+                var trailingDigits = 0
 
-            return if (leadingDigits + trailingDigits != 0 && scanHexExponentIfPresent()) LuaTokenTypes.NUMBER
-            else LuaTokenTypes.BAD_CHARACTER
+                if (offset + tokenLength < len && src[offset + tokenLength] == '.') {
+                    tokenLength++
+                    trailingDigits = scanHexDigits()
+                }
+
+                return if (leadingDigits + trailingDigits != 0 && scanHexExponentIfPresent()) LuaTokenTypes.NUMBER
+                else LuaTokenTypes.BAD_CHARACTER
+            }
         }
 
-        scanDigits { isPrimeDigit(it) }
+        scanDecimalDigits()
 
-        if (offset + tokenLength < bufferLen &&
-            charAt() == '.' &&
-            chatAtOrNull(offset + tokenLength + 1) != '.'
+        if (offset + tokenLength < len &&
+            src[offset + tokenLength] == '.' &&
+            peekChar(offset + tokenLength + 1) != '.'.code
         ) {
             tokenLength++
-            scanDigits { isPrimeDigit(it) }
+            scanDecimalDigits()
         }
 
         return if (scanDecimalExponentIfPresent()) LuaTokenTypes.NUMBER else LuaTokenTypes.BAD_CHARACTER
     }
 
-    /** Consume the maximal run of digits accepted by [isDigit] at the cursor; returns the count. */
-    private fun scanDigits(isDigit: (Char) -> Boolean): Int {
-        var count = 0
-        while (offset + tokenLength < bufferLen && isDigit(charAt())) {
-            tokenLength++
-            count++
+    /** Consume the maximal run of decimal digits at the cursor; returns the count. */
+    private fun scanDecimalDigits(): Int {
+        val src = source
+        val len = bufferLen
+        var cursor = offset + tokenLength
+        val start = cursor
+        while (cursor < len && src[cursor] in '0'..'9') {
+            cursor++
         }
+        val count = cursor - start
+        tokenLength += count
+        return count
+    }
+
+    /** Consume the maximal run of hex digits at the cursor; returns the count. */
+    private fun scanHexDigits(): Int {
+        val src = source
+        val len = bufferLen
+        var cursor = offset + tokenLength
+        val start = cursor
+        while (cursor < len && isHexDigit(src[cursor])) {
+            cursor++
+        }
+        val count = cursor - start
+        tokenLength += count
         return count
     }
 
@@ -553,18 +888,19 @@ class LuaLexer @JvmOverloads constructor(
      * malformed.
      */
     private fun scanExponentIfPresent(firstMarker: Char, secondMarker: Char): Boolean {
-        if (offset + tokenLength >= bufferLen) {
+        val pos = offset + tokenLength
+        if (pos >= bufferLen) {
             return true
         }
 
-        val ch = charAt()
+        val ch = source[pos]
         if (ch != firstMarker && ch != secondMarker) {
             return true
         }
 
         tokenLength++
         scanExponentSign()
-        return scanDigits { isPrimeDigit(it) } > 0
+        return scanDecimalDigits() > 0
     }
 
     private fun scanDecimalExponentIfPresent(): Boolean = scanExponentIfPresent('e', 'E')
@@ -572,8 +908,12 @@ class LuaLexer @JvmOverloads constructor(
     private fun scanHexExponentIfPresent(): Boolean = scanExponentIfPresent('p', 'P')
 
     private fun scanExponentSign() {
-        if (offset + tokenLength < bufferLen && (charAt() == '+' || charAt() == '-')) {
-            tokenLength++
+        val pos = offset + tokenLength
+        if (pos < bufferLen) {
+            val ch = source[pos]
+            if (ch == '+' || ch == '-') {
+                tokenLength++
+            }
         }
     }
 
@@ -585,83 +925,64 @@ class LuaLexer @JvmOverloads constructor(
     /**
      * Restore the lexer to a captured token-start state: the exact cursor tuple
      * visible right after [nextToken] returned the token starting at [index].
-     *
-     * Field mapping (one assignment each, no logic):
-     * - [index] -> [index] and -> [offset]. The `offset == index` invariant holds
-     *   because both start at 0 and are only ever advanced together by
-     *   `+= tokenLength` in [nextToken]; every field a restore needs is
-     *   therefore captured by the [index]/[tokenLength]/[line]/[column] tuple
-     *   (the same tuple a `LexerState` snapshot stores).
-     * - [tokenLength] -> [tokenLength], [line] -> [tokenLine], [column] -> [tokenColumn].
-     *
-     * The token type needs no restore: it is returned per [nextToken] call and the
-     * next call recomputes it.
-     *
-     * The next [nextToken] call re-counts newlines across the restored token span,
-     * moves `index`/`offset` past it, and scans the following token — identical to
-     * replaying from the original call. This is the primitive a deep-probe
-     * snapshot/restore uses instead of history-based back-stepping.
      */
     fun restoreTo(index: Int, tokenLength: Int, line: Int, column: Int) {
+        // Conservative: restored span's token kind is unknown, so re-enable newline counting.
+        restoreTo(index, tokenLength, line, column, mayContainNewline = true)
+    }
+
+    internal fun captureMayContainNewline(): Boolean = lastTokenMayContainNewline
+
+    internal fun restoreTo(
+        index: Int,
+        tokenLength: Int,
+        line: Int,
+        column: Int,
+        mayContainNewline: Boolean
+    ) {
         this.index = index
         offset = index
         this.tokenLength = tokenLength
         tokenLine = line
         tokenColumn = column
+        lastTokenMayContainNewline = mayContainNewline
     }
 
-    private fun scanNewline() {
-        if (offset + tokenLength < bufferLen && source[offset + tokenLength] == '\n') {
-            tokenLength++
-        }
+    private fun peekChar(): Int {
+        val i = offset + tokenLength
+        return if (i < bufferLen) source[i].code else -1
     }
 
-
-    private fun charAt(): Char {
-        return source[offset + tokenLength]
-    }
-
-    private fun chatAtOrNull(): Char? {
-        return chatAtOrNull(offset + tokenLength)
-    }
-
-    private fun chatAtOrNull(i: Int): Char? {
-        return if (i < bufferLen) source[i] else null
+    private fun peekChar(i: Int): Int {
+        return if (i < bufferLen) source[i].code else -1
     }
 
     companion object {
         /** UTF-8 BOM character (`U+FEFF`). Leading occurrence is stripped from the source buffer. */
         private const val BOM_CHAR: Char = '\uFEFF'
 
-        private val keywords = TrieTree<LuaTokenTypes>()
+        private const val FLAG_ID_PART = 1
+        private const val FLAG_HEX = 2
 
-        init {
-            // (spelling, token) pairs keep the keyword table dense; TrieTree insertion
-            // order (and therefore prefix resolution) is unchanged.
-            listOf(
-                "and" to LuaTokenTypes.AND, "or" to LuaTokenTypes.OR,
-                "default" to LuaTokenTypes.DEFAULT, "switch" to LuaTokenTypes.SWITCH,
-                "if" to LuaTokenTypes.IF, "break" to LuaTokenTypes.BREAK,
-                "else" to LuaTokenTypes.ELSE, "while" to LuaTokenTypes.WHILE,
-                "do" to LuaTokenTypes.DO, "return" to LuaTokenTypes.RETURN,
-                "for" to LuaTokenTypes.FOR, "function" to LuaTokenTypes.FUNCTION,
-                "local" to LuaTokenTypes.LOCAL, "true" to LuaTokenTypes.TRUE,
-                "false" to LuaTokenTypes.FALSE, "nil" to LuaTokenTypes.NIL,
-                "continue" to LuaTokenTypes.CONTINUE, "not" to LuaTokenTypes.NOT,
-                "in" to LuaTokenTypes.IN, "then" to LuaTokenTypes.THEN,
-                "end" to LuaTokenTypes.END, "repeat" to LuaTokenTypes.REPEAT,
-                "elseif" to LuaTokenTypes.ELSEIF, "until" to LuaTokenTypes.UNTIL,
-                "goto" to LuaTokenTypes.GOTO, "case" to LuaTokenTypes.CASE,
-                "when" to LuaTokenTypes.WHEN, "lambda" to LuaTokenTypes.LAMBDA,
-            ).forEach { (spelling, tokenType) -> keywords.put(spelling, tokenType) }
+        private val ASCII_FLAGS = ByteArray(128).apply {
+            for (c in '0'.code..'9'.code) {
+                this[c] = (FLAG_ID_PART or FLAG_HEX).toByte()
+            }
+            for (c in 'a'.code..'z'.code) {
+                val hex = if (c <= 'f'.code) FLAG_HEX else 0
+                this[c] = (FLAG_ID_PART or hex).toByte()
+            }
+            for (c in 'A'.code..'Z'.code) {
+                val hex = if (c <= 'F'.code) FLAG_HEX else 0
+                this[c] = (FLAG_ID_PART or hex).toByte()
+            }
+            this['_'.code] = FLAG_ID_PART.toByte()
+            this['$'.code] = FLAG_ID_PART.toByte()
         }
 
         private fun isHexDigit(c: Char): Boolean {
-            return ((c in '0'..'9') || (c in 'A'..'F') || (c in 'a'..'f'))
-        }
-
-        private fun isPrimeDigit(c: Char): Boolean {
-            return (c in '0'..'9')
+            val code = c.code
+            return code < 128 && (ASCII_FLAGS[code].toInt() and FLAG_HEX) != 0
         }
 
         private fun isWhitespace(c: Char): Boolean {
@@ -670,14 +991,6 @@ class LuaLexer @JvmOverloads constructor(
 
         private fun isNotNewLineWhiteSpace(c: Char): Boolean {
             return (c == '\t' || c == ' ' || c == '\u000c')
-        }
-
-        private fun isIdentifierStart(c: Char): Boolean {
-            return (c >= '\u0080') || (c in 'a'..'z') || (c in 'A'..'Z') || (c == '_') || (c == '$')
-        }
-
-        private fun isIdentifierPart(c: Char): Boolean {
-            return (c in '0'..'9') || isIdentifierStart(c)
         }
 
         internal fun isAndroLuaKeyword(tokenType: LuaTokenTypes): Boolean {
@@ -702,6 +1015,7 @@ enum class LuaTokenTypes {
     SHEBANG_CONTENT, NEW_LINE, WHITE_SPACE, BAD_CHARACTER,
 
     ADD_ASSIGN, SUB_ASSIGN, MUL_ASSIGN, DIV_ASSIGN, DOUBLE_DIV_ASSIGN,
+    MOD_ASSIGN, CONCAT_ASSIGN, BIT_AND_ASSIGN, BIT_OR_ASSIGN, EXP_ASSIGN, SHL_ASSIGN, SHR_ASSIGN,
 
     NAME, NUMBER, PLUS, DOT, MINUS, LBRACK, ASSIGN, RBRACK, GETN, NOT, GT, LT, BIT_TILDE, MULT, MOD, DIV, LPAREN, RPAREN, LCURLY, RCURLY, COMMA, SEMI, COLON, EXP, BIT_AND, BIT_OR, STRING, LONG_STRING, CONCAT, IN, IF, OR, DO, EQ, NE, GE, BIT_RTRT, LE, BIT_LTLT, DOUBLE_DIV, DOUBLE_COLON, AND, SHORT_COMMENT, ELLIPSIS, END, NIL, FOR, DOC_COMMENT, ELSE, GOTO, CASE, TRUE, THEN, BLOCK_COMMENT, BREAK, LOCAL, FALSE, UNTIL, WHILE, RETURN, REPEAT, ELSEIF, CONTINUE, SWITCH, DEFAULT, FUNCTION, WHEN, LAMBDA, EOF
 }

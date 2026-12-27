@@ -1,7 +1,9 @@
 package io.github.dingyi222666.luaparser.semantic.model
 
 import io.github.dingyi222666.luaparser.parser.ast.node.BaseASTNode
+import io.github.dingyi222666.luaparser.parser.ast.node.ChunkNode
 import io.github.dingyi222666.luaparser.parser.ast.node.Position
+import io.github.dingyi222666.luaparser.semantic.SemanticWorkspaceContext
 import io.github.dingyi222666.luaparser.semantic.api.CompletionItem
 import io.github.dingyi222666.luaparser.semantic.api.Diagnostic
 import io.github.dingyi222666.luaparser.semantic.api.Scope
@@ -10,6 +12,8 @@ import io.github.dingyi222666.luaparser.semantic.api.Symbol
 import io.github.dingyi222666.luaparser.semantic.api.TypeInfo
 import io.github.dingyi222666.luaparser.semantic.binder.BinderDeclaration
 import io.github.dingyi222666.luaparser.semantic.binder.BinderPassResult
+import io.github.dingyi222666.luaparser.semantic.checker.ExpressionTypeEvaluator
+import io.github.dingyi222666.luaparser.semantic.checker.MemberResolver
 
 /**
  * The only [SemanticModel] implementation the pipeline produces. Callers that already hold one
@@ -39,6 +43,15 @@ internal class DefaultSemanticModel(
 
     override fun getSymbolAt(position: Position): Symbol? {
         return referenceQueries.getSymbolAt(position, nodePositionIndex.findInnermost(position))
+    }
+
+    /**
+     * Direct symbol lookup when the caller already holds the exact AST node (e.g. semantic
+     * tokens or reference scans over [NodePositionIndex.identifiers]/[NodePositionIndex.memberExpressions]),
+     * bypassing [NodePositionIndex.findInnermost].
+     */
+    internal fun getSymbolForNode(node: BaseASTNode): Symbol? {
+        return referenceQueries.getSymbolAt(node.range.start, node)
     }
 
     override fun getTypeAt(node: BaseASTNode): TypeInfo? {
@@ -93,4 +106,40 @@ internal class DefaultSemanticModel(
 
     private fun resolveDeclaration(symbol: Symbol): BinderDeclaration? =
         binder.declarationForSymbolHandle(symbol.symbolId?.toSymbolHandle())
+}
+
+/**
+ * Builds a [DefaultSemanticModel] reusing an already-warmed [ExpressionTypeEvaluator]
+ * (e.g. produced during [io.github.dingyi222666.luaparser.semantic.checker.CheckerPass]) so
+ * subsequent hover/completion/reference queries do not recompute expression and declaration
+ * types from a cold cache.
+ */
+internal fun buildSemanticModelWithEvaluator(
+    chunk: ChunkNode,
+    binder: BinderPassResult,
+    diagnostics: List<Diagnostic>,
+    context: SemanticWorkspaceContext,
+    evaluator: ExpressionTypeEvaluator
+): DefaultSemanticModel {
+    val adapters = ApiAdapters(binder)
+    val memberResolver = MemberResolver(binder)
+    val referenceQueries = ReferenceQueries(binder, evaluator, memberResolver, adapters, context)
+    val nodePositionIndex = lazy { NodePositionIndex(chunk) }
+    val signatureHelp = lazy { SignatureHelpProvider(binder, nodePositionIndex.value, evaluator, context) }
+
+    return DefaultSemanticModel(
+        binder = binder,
+        adapters = adapters,
+        referenceQueries = referenceQueries,
+        nodePositionIndexLazy = nodePositionIndex,
+        nodeTypeIndex = NodeTypeIndex(binder, evaluator, adapters),
+        completionProviderLazy = lazy {
+            CompletionProvider(nodePositionIndex.value, referenceQueries, adapters, evaluator, signatureHelp.value)
+        },
+        luaLayoutCompletionProviderLazy = lazy {
+            LuaLayoutCompletionProvider(nodePositionIndex.value, evaluator)
+        },
+        signatureHelpProviderLazy = signatureHelp,
+        diagnostics = diagnostics
+    )
 }

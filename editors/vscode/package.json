@@ -38,8 +38,8 @@
       "properties": {
         "luaparser.jarPath": {
           "type": "string",
-          "default": "build/libs/luaparser-jvm-1.0.4.jar",
-          "description": "Path to the luaparser JVM jar. Relative paths resolve against the first workspace folder, then the extension directory. If a sibling 'lib' directory (same folder as the jar) contains dependency jars, the server is launched via classpath; otherwise via -jar.",
+          "default": "build/libs/luaparser-lsp-all.jar",
+          "description": "Path to the luaparser LSP jar (defaults to the runnable fat jar built by './gradlew lspFatJar'). Relative paths resolve against the first workspace folder, then the extension directory, auto-falling back to build/libs/luaparser-jvm-*.jar + lib/ if present.",
           "order": 0
         },
         "luaparser.javaPath": {
@@ -60,16 +60,20 @@
         "luaparser.serverSettings": {
           "type": "object",
           "default": {},
-          "description": "Workspace settings forwarded verbatim to the language server via workspace/didChangeConfiguration. Recognized keys: jvm.androidJar, jvm.classpath, jvm.classes, jvm.importPrefixes, androlua.imports, lua.layout.properties.",
+          "description": "Workspace settings forwarded verbatim to the language server via workspace/didChangeConfiguration. Recognized keys: jvm.androidJar, jvm.androidDex, jvm.classpath, jvm.classes, jvm.importPrefixes, androlua.imports, lua.layout.properties.",
           "order": 3
         }
       }
     }
   },
   "scripts": {
+    "test": "node --check extension.js",
     "package": "vsce package"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.2.1"
   }
 }

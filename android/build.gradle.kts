@@ -72,10 +72,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Derived from the root publish coordinates (root build.gradle.kts is the
-// single source of truth — bump together with publishVersion there).
-group = "io.github.dingyi222666"
-version = "1.0.4"
+// Inherit the root publish coordinates (root build.gradle.kts is the single source of truth).
+group = rootProject.group
+version = rootProject.version
 
 // ---------------------------------------------------------------------------
 // Builtin overlay mirror — replicates the root project's
@@ -94,8 +93,9 @@ val generateAndroidBuiltinOverlayMirror = tasks.register("generateAndroidBuiltin
 
     doLast {
         val root = overlayResourcesDir.asFile
+        val allowedExtensions = setOf("lua", "index", "b64")
         val entries = root.walkTopDown()
-            .filter { it.isFile && it.name != ".DS_Store" }
+            .filter { it.isFile && it.name != ".DS_Store" && it.extension.lowercase() in allowedExtensions }
             .map { file ->
                 val key = "/" + file.relativeTo(root).invariantSeparatorsPath
                 key to file.readText()

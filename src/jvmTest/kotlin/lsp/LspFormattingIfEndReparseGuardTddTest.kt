@@ -1,5 +1,6 @@
 package lsp
 
+import io.github.dingyi222666.luaparser.lsp.LspFormattingProvider
 import io.github.dingyi222666.luaparser.lsp.LuaLanguageService
 import io.github.dingyi222666.luaparser.parser.LuaParser
 import io.github.dingyi222666.luaparser.source.AST2Lua
@@ -29,13 +30,13 @@ import kotlin.test.assertTrue
  *    keeps the `end`, re-parses without recovery diagnostics, and preserves the statement
  *    count / AST shape. Before the fix the terminator was dropped and every statement after
  *    the `if` was absorbed into its body on reparse.
- * 2. **Guard rail** — `LuaLanguageService.formatSourceText` re-parses the exact text it is
+ * 2. **Guard rail** — `LspFormattingProvider.formatSourceText` re-parses the exact text it is
  *    about to return. When the printer surface does not parse back cleanly (any recovery
- *    diagnostic or parser throw) it returns no edit, preserving the exact original text.
- *    [formatting_preserves_source_when_printer_surface_does_not_reparse]
- *    exercises that path with a construct the printer still cannot reproduce (a
- *    parenthesized string receiver `("x"):rep(3)`; the printer drops the parens and the
- *    result no longer parses).
+ *    diagnostic or printer throw) it returns `null`, preserving the exact original text.
+ *    [formatting_preserves_source_when_printer_surface_does_not_reparse] exercises that
+ *    guard deterministically via the internal printer seam, while
+ *    [formatting_parenthesized_string_receiver_preserves_parens_and_reparses_cleanly]
+ *    verifies that `("x"):rep(3)` now round-trips cleanly through `AST2Lua`.
  */
 class LspFormattingIfEndReparseGuardTddTest {
 
@@ -168,40 +169,69 @@ class LspFormattingIfEndReparseGuardTddTest {
     }
 
     @Test
-    fun formatting_preserves_source_when_printer_surface_does_not_reparse() {
+    fun formatting_parenthesized_string_receiver_preserves_parens_and_reparses_cleanly() {
         val source = "local padded = (\"x\"):rep(3)\nreturn padded"
 
-        // Precondition: the raw printer surface for this chunk must NOT parse back cleanly,
-        // otherwise this sample no longer exercises the guard and needs a new trigger.
         val rawPrinted = AST2Lua().asCode(LuaParser().parse(source))
-        val rawReparsesCleanly = runCatching {
-            LuaParser().parseWithDiagnostics(rawPrinted).recoveryDiagnostics.isEmpty()
-        }.getOrDefault(false)
+        val rawReparsed = LuaParser().parseWithDiagnostics(rawPrinted)
         assertTrue(
-            !rawReparsesCleanly,
-            "precondition: raw AST2Lua surface should not reparse cleanly for this sample:\n$rawPrinted"
+            rawReparsed.recoveryDiagnostics.isEmpty(),
+            "AST2Lua must preserve parenthesized string receivers cleanly; diagnostics=${rawReparsed.recoveryDiagnostics}\n$rawPrinted"
         )
+        assertTrue(rawPrinted.contains("(\"x\"):rep(3)"), "parenthesized receiver must survive AST2Lua:\n$rawPrinted")
 
         val service = plainService()
-        val uri = "file:///workspace/src/app/fmt_guard_fallback.lua"
+        val uri = "file:///workspace/src/app/fmt_paren_receiver.lua"
         service.didOpen(openParams(uri, source))
 
         val edits = service.formatting(
             DocumentFormattingParams(TextDocumentIdentifier(uri), FormattingOptions(4, true))
         )
-        assertTrue(edits.isEmpty(), "A corrupt printer result must not trigger guessed formatting")
         val formatted = applyEdits(source, edits)
-        assertEquals(source, formatted)
+        assertTrue(formatted.contains("(\"x\"):rep(3)"), "parenthesized receiver must survive LSP formatting:\n$formatted")
+        assertReparsesCleanlyWithSameShape(source, formatted)
+    }
 
-        // The guard must reject the corrupt printer surface: whatever is returned parses
-        // cleanly and still carries the parenthesized receiver.
-        val reparsed = LuaParser().parseWithDiagnostics(formatted)
+    @Test
+    fun formatting_preserves_source_when_printer_surface_does_not_reparse() {
+        val source = "if a then print(1) end\nreturn a"
+        val corruptSurface = "local padded = \"x\":rep(3)\nreturn padded"
+
+        // Precondition: the injected corrupt printer surface must NOT parse back cleanly.
+        val corruptReparsesCleanly = runCatching {
+            LuaParser().parseWithDiagnostics(corruptSurface).recoveryDiagnostics.isEmpty()
+        }.getOrDefault(false)
         assertTrue(
-            reparsed.recoveryDiagnostics.isEmpty(),
-            "guarded formatting must only return parseable text; diagnostics=${reparsed.recoveryDiagnostics}\n$formatted"
+            !corruptReparsesCleanly,
+            "precondition: injected corrupt surface must fail clean reparse:\n$corruptSurface"
         )
-        assertTrue(formatted.contains("(\"x\"):rep(3)"), "parenthesized receiver must survive:\n$formatted")
-        assertEquals(renderShape(LuaParser().parse(source)), renderShape(reparsed.chunk), "shape drift:\n$formatted")
+
+        // Guard rail must reject a non-reparseable printer output by returning null.
+        val rejected = LspFormattingProvider.formatSourceText(
+            source = source,
+            tabSize = 4,
+            insertSpaces = true,
+            printer = { _, _ -> corruptSurface }
+        )
+        assertEquals(null, rejected, "reparse guard must reject a corrupt printer surface")
+
+        // Guard rail must also swallow a printer throw and preserve source.
+        val rejectedOnThrow = LspFormattingProvider.formatSourceText(
+            source = source,
+            tabSize = 4,
+            insertSpaces = true,
+            printer = { _, _ -> error("simulated printer failure") }
+        )
+        assertEquals(null, rejectedOnThrow, "reparse guard must reject when printer throws")
+
+        // Control: default AST2Lua printer succeeds and reparses cleanly.
+        val accepted = LspFormattingProvider.formatSourceText(
+            source = source,
+            tabSize = 4,
+            insertSpaces = true
+        )
+        assertTrue(accepted != null, "valid AST2Lua output must pass the reparse guard")
+        assertReparsesCleanlyWithSameShape(source, accepted)
     }
 
     // -------------------------------------------------------------------------

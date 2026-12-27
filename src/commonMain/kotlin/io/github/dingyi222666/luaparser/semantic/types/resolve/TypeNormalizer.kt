@@ -238,35 +238,48 @@ object TypeNormalizer {
         // duplicate completion / hover entries (see dedupeSignatureMetadataDuplicates).
         val metadataDedupedMembers = dedupeSignatureMetadataDuplicates(members)
 
-        if (metadataDedupedMembers.any { it == PrimitiveType.ANY }) return PrimitiveType.ANY
-        if (metadataDedupedMembers.any { it == UnknownType }) return UnknownType
-
-        val primitiveKinds = metadataDedupedMembers
-            .filterIsInstance<PrimitiveType>()
-            .map { it.kind }
-            .toSet()
-
-        val dedupedMembers = linkedSetOf<Type>()
+        var hasLiteral = false
+        var hasPrimitive = false
         metadataDedupedMembers.forEach { member ->
-            if (member is LiteralType && member.baseType.kind in primitiveKinds) {
-                return@forEach
+            if (member == PrimitiveType.ANY) return PrimitiveType.ANY
+            if (member == UnknownType) return UnknownType
+            if (member is LiteralType) hasLiteral = true
+            else if (member is PrimitiveType) hasPrimitive = true
+        }
+
+        val dedupedMembers = if (hasLiteral && hasPrimitive) {
+            val primitiveKinds = metadataDedupedMembers
+                .filterIsInstance<PrimitiveType>()
+                .mapTo(HashSet()) { it.kind }
+            linkedSetOf<Type>().also { out ->
+                metadataDedupedMembers.forEach { member ->
+                    if (member !is LiteralType || member.baseType.kind !in primitiveKinds) {
+                        out += member
+                    }
+                }
             }
-            dedupedMembers += member
+        } else {
+            metadataDedupedMembers as? LinkedHashSet<Type> ?: linkedSetOf<Type>().apply { addAll(metadataDedupedMembers) }
         }
 
         // A union carrying BOTH boolean literals is exactly boolean — collapse the
         // `true | false` pair so hover/completion render `boolean` instead of the
         // literal pair (`true | boolean` / `false | boolean` already collapse above).
-        val booleanLiterals = dedupedMembers.filter {
-            it is LiteralType && it.baseType == PrimitiveType.BOOLEAN
-        }
-        if (LiteralType(true, PrimitiveType.BOOLEAN) in booleanLiterals &&
-            LiteralType(false, PrimitiveType.BOOLEAN) in booleanLiterals
-        ) {
-            dedupedMembers.removeAll { member ->
-                member is LiteralType && member.baseType == PrimitiveType.BOOLEAN
+        if (hasLiteral) {
+            var hasTrue = false
+            var hasFalse = false
+            for (member in dedupedMembers) {
+                if (member is LiteralType && member.baseType == PrimitiveType.BOOLEAN) {
+                    if (member.value == true) hasTrue = true
+                    else if (member.value == false) hasFalse = true
+                }
             }
-            dedupedMembers += PrimitiveType.BOOLEAN
+            if (hasTrue && hasFalse) {
+                dedupedMembers.removeAll { member ->
+                    member is LiteralType && member.baseType == PrimitiveType.BOOLEAN
+                }
+                dedupedMembers += PrimitiveType.BOOLEAN
+            }
         }
 
         return when (dedupedMembers.size) {

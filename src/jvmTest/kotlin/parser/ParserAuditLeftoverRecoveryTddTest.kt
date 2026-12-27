@@ -50,19 +50,27 @@ class ParserAuditLeftoverRecoveryTddTest {
     // --- audit 1: compound assignment is an AndroLua-only dialect feature ---
 
     @Test
-    fun plainLuaRejectsCompoundAssignmentInStrictAndRecoveryModes() {
+    fun plainLuaRejectsCompoundAssignmentInStrictModeAndRecoversWithDiagnostic() {
         listOf(LuaVersion.LUA_5_3, LuaVersion.LUA_5_4).forEach { version ->
-            listOf(false, true).forEach { recovery ->
-                val failure = assertFails {
-                    parse(version = version, source = "n += 2", recovery = recovery)
-                }
-                assertTrue(
-                    failure.message.orEmpty()
-                        .contains("compound assignment statement is only supported in androlua 5.3"),
-                    "expected the version-gate failure for $version with recovery=$recovery " +
-                        "but was: ${failure.message}"
-                )
+            val failure = assertFails {
+                parse(version = version, source = "n += 2", recovery = false)
             }
+            assertTrue(
+                failure.message.orEmpty()
+                    .contains("compound assignment statement is only supported in androlua 5.3"),
+                "expected the strict version-gate failure for $version but was: ${failure.message}"
+            )
+
+            val recovered = LuaParser(luaVersion = version, errorRecovery = true)
+                .parseWithDiagnostics("n += 2")
+            assertTrue(
+                recovered.recoveryDiagnostics.any {
+                    it.message.contains("compound assignment statement is only supported in androlua 5.3")
+                },
+                "expected recovery diagnostic for $version compound assignment; got ${recovered.recoveryDiagnostics}"
+            )
+            val stmt = assertIs<AssignmentStatement>(recovered.chunk.body.statements.single())
+            assertTrue(stmt.bad, "recovered unsupported compound assignment must be marked bad for $version")
         }
     }
 

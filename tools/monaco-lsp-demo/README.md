@@ -4,22 +4,25 @@ Local webpage (Monaco Editor) talking to the JVM language server via a small Nod
 
 ## Prerequisites
 
-- JDK 17 (`JAVA_HOME`)
+- JDK 11+ when running with the prebuilt fat jar (`./gradlew lspFatJar`), or JDK 17–21 for Gradle-wrapper fallback
 - Node.js 18+
 
 ## Run
 
 ```bash
-# from repo root
+# Recommended: build the runnable fat jar once for instant startup & multi-tab support
+./gradlew lspFatJar
+
 cd tools/monaco-lsp-demo
 npm ci
 npm start
 ```
 
-The bridge starts the language server through the repository Gradle wrapper, so
-the JVM jar and runtime classpath are built/resolved automatically. No generated
-`.lsp-classpath` file is required. It uses `JAVA_HOME` when that points to JDK 17,
-otherwise it searches standard JDK locations; on Windows it uses `gradlew.bat`.
+When `build/libs/luaparser-lsp-all.jar` is present, the bridge spawns
+`java -jar build/libs/luaparser-lsp-all.jar` directly (no Gradle startup overhead
+and multiple concurrent browser tabs are supported). If the fat jar has not been
+built yet, the bridge automatically falls back to `./gradlew runLuaLanguageServer`
+(or `gradlew.bat` on Windows).
 
 Open **http://127.0.0.1:3099/**
 
@@ -45,7 +48,10 @@ Browser (Monaco)  --WS JSON-RPC-->  Node bridge  --stdio Content-Length-->  JVM 
 5. Semantic tokens: beyond grammar highlighting, the server's
    `textDocument/semanticTokens/full` recolors variables/parameters/strings/numbers/
    comments using the legend advertised at initialize
-6. Open other project files from the sidebar as needed; **↻ Refresh** re-reads the
+6. Quick Fixes (`textDocument/codeAction`): press Ctrl/Cmd+. (or click the
+   lightbulb) on diagnostics or unresolved Java/Android class names for ALua+
+   auto-import, unused-local `_` prefixing, or `---@diagnostic disable-next-line`
+7. Open other project files from the sidebar as needed; **↻ Refresh** re-reads the
    workspace and closes tabs whose files no longer exist on disk
 
 > Semantic tokens require the demo's `semanticHighlighting: true` editor option
@@ -126,18 +132,22 @@ keys themselves):
   on `GET /api/info`, and honors the `DEMO_DEX` env override; without the
   fixture it forwards configuration untouched
 
-## Single editor session
+## Multi-tab & Gradle fallback
 
-Only one browser tab can hold the language server at a time. A second tab that
-connects while another session is active receives a busy message from the bridge
-("Another editor holds the language server") and its socket is closed — the
-status bar shows the reason. Stop the session in the active tab (or close it)
-before connecting from a new one.
+When launched with the prebuilt fat jar (`./gradlew lspFatJar`) or
+`LUA_PARSER_LSP_CLASSPATH_FILE`, each browser tab receives its own dedicated JVM
+language server process so multiple tabs work concurrently.
 
-Env overrides: `PORT`, `JAVA_HOME`, `ANDROID_JAR`, `DEMO_DEX`, `LUA_PARSER_ROOT`.
+When falling back to `./gradlew runLuaLanguageServer`, only one browser tab can
+hold the Gradle-launched server at a time (Gradle holds the project lock); a
+second tab receives a busy message from the bridge until the first tab closes.
 
-Run `npm run smoke` to build/start the real Gradle LSP path, initialize the full
-demo workspace, open its entry file, receive diagnostics, and shut down cleanly.
+Env overrides: `PORT`, `JAVA_HOME`, `LUA_PARSER_LSP_JAR`, `LUA_PARSER_LSP_CLASSPATH_FILE`, `ANDROID_JAR`, `DEMO_DEX`, `LUA_PARSER_ROOT`.
+
+Run `npm run smoke` to start the bridge (auto-detecting `build/libs/luaparser-lsp-all.jar`
+or falling back to Gradle), initialize the demo workspace, push
+`workspace/didChangeConfiguration`, open its entry file, receive diagnostics,
+and shut down cleanly.
 The run also probes live wire coverage on the opened files:
 `textDocument/completion` (dynamic table members on `table.` in `mods/dingyi.lua`
 plus the `.aly` loadlayout string-value domain), `textDocument/documentSymbol`
@@ -146,4 +156,6 @@ plus the `.aly` loadlayout string-value domain), `textDocument/documentSymbol`
 `textDocument/references`, `textDocument/documentHighlight`,
 `textDocument/selectionRange` (parent-chain shape), `textDocument/rangeFormatting`,
 `textDocument/prepareRename` + `textDocument/rename` (WorkspaceEdit shape),
-`textDocument/inlayHint`, and `workspace/symbol`.
+`textDocument/inlayHint`, `textDocument/linkedEditingRange`,
+`textDocument/codeAction` (real QuickFix edits for unused local, diagnostic
+suppression, and ALua+ auto-import), and `workspace/symbol`.

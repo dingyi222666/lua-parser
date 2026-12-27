@@ -6,6 +6,15 @@
 # (the live-diagnostics watchdog prints the checker thread's frames) stay
 # attributable; shrinking and optimization still apply to method bodies.
 -keepnames class io.github.dingyi222666.luaparser.** { *; }
+# Keep LSP service endpoints (dispatched reflectively by lsp4j jsonrpc) and
+# core quick-fix / suppression / lazy-DEX / precompiled-builtin components.
+-keep class io.github.dingyi222666.luaparser.lsp.LuaLanguageServer { *; }
+-keep class io.github.dingyi222666.luaparser.lsp.LuaTextDocumentService { *; }
+-keep class io.github.dingyi222666.luaparser.lsp.LuaWorkspaceService { *; }
+-keep class io.github.dingyi222666.luaparser.lsp.LspCodeActionProvider { *; }
+-keep class io.github.dingyi222666.luaparser.semantic.checker.DiagnosticSuppression* { *; }
+-keep class io.github.dingyi222666.luaparser.interop.dex.** { *; }
+-keep class io.github.dingyi222666.luaparser.semantic.workspace.std.BuiltinOverlayCatalogCodec { *; }
 -keep class io.github.dingyi222666.luaparser.sample.R$* { *; }
 -keep class io.github.dingyi222666.luaparser.sample.** { *; }
 -keep class androidx.lifecycle.** { *; }

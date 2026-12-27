@@ -51,6 +51,11 @@ function M.task(src, ...) end
 ---@return JavaObject
 function M.timer(callback, delay, period, ...) end
 
+---@param callback string|function
+---@param period? integer
+---@return JavaObject
+function M.ticker(callback, period, ...) end
+
 -- Helper aliases installed onto the target environment by env_import(_G).
 -- Runtime also keeps the global `luajava` module (with getContext(): AndroidLuaContext)
 -- on the target environment; callers type host context via luajava.getContext().
@@ -66,5 +71,6 @@ M.getids = M.getids
 M.thread = M.thread
 M.task = M.task
 M.timer = M.timer
+M.ticker = M.ticker
 
 return env_import

@@ -9,7 +9,15 @@ import io.github.dingyi222666.luaparser.semantic.workspace.DocumentFacts
 import io.github.dingyi222666.luaparser.semantic.workspace.LuaWorkspaceEngine
 import io.github.dingyi222666.luaparser.semantic.workspace.LuaWorkspaceInput
 import io.github.dingyi222666.luaparser.semantic.workspace.VirtualPath
+import io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceModuleResolver
 import io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceSnapshot
+import java.io.File
+import java.util.Optional
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * JVM workspace engine for Android-Lua / LuaJava reflective modules.
@@ -39,100 +47,151 @@ open class JvmWorkspaceEngine(
         }
         val started = System.nanoTime()
         return try { action() } finally {
-            System.err.println("ANALYSIS stage=$stage path=${path ?: "workspace"} " +
-                "ms=${(System.nanoTime() - started) / 1_000_000} thread=${Thread.currentThread().name}")
+            System.err.println(
+                "ANALYSIS stage=$stage path=${path ?: "workspace"} " +
+                    "ms=${(System.nanoTime() - started) / 1_000_000} thread=${Thread.currentThread().name}"
+            )
         }
     }
 
     override fun <T> mapIndependentDocuments(paths: List<VirtualPath>, action: (VirtualPath) -> T): List<T> {
         val workers = workspaceParallelism.coerceIn(1, 8).coerceAtMost(paths.size)
         if (workers < 2) return super.mapIndependentDocuments(paths, action)
-        val executor = java.util.concurrent.Executors.newFixedThreadPool(workers) { task ->
-            Thread(task, "lua-workspace-frontend").apply { isDaemon = true }
-        }
-        val futures = paths.map { path -> executor.submit(java.util.concurrent.Callable {
-            analysisCheckpoint()
-            action(path).also { analysisCheckpoint() }
-        }) }
-        try {
-            // Consume in input order so publication and declaration precedence stay deterministic.
-            return futures.map { future ->
-                try { future.get() } catch (failure: java.util.concurrent.ExecutionException) {
-                    throw failure.cause ?: failure
+        val results = arrayOfNulls<Any>(paths.size)
+        val nextIndex = AtomicInteger(0)
+        val failure = AtomicReference<Throwable?>(null)
+        val futures = List(workers) {
+            sharedFrontendExecutor.submit {
+                try {
+                    while (failure.get() == null) {
+                        val idx = nextIndex.getAndIncrement()
+                        if (idx >= paths.size) break
+                        try {
+                            analysisCheckpoint()
+                            results[idx] = action(paths[idx])
+                            analysisCheckpoint()
+                        } catch (t: Throwable) {
+                            failure.compareAndSet(null, t)
+                            break
+                        }
+                    }
+                } finally {
+                    Thread.interrupted()
                 }
             }
+        }
+        try {
+            for (future in futures) {
+                try {
+                    future.get()
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    failure.compareAndSet(null, e.cause ?: e)
+                }
+            }
+            failure.get()?.let { throw it }
+            @Suppress("UNCHECKED_CAST")
+            return List(paths.size) { idx -> results[idx] as T }
         } finally {
             futures.forEach { it.cancel(true) }
-            executor.shutdownNow()
         }
     }
 
-    /**
-     * Per-update [io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceModuleResolver]
-     * reuse (wave K perf): a fresh resolver per analyzed file made its caches
-     * (`importedSymbolsFor`, `activeProvider`, provider globals) die every keystroke and
-     * re-ran `packageMembers` O(wildcard x extraProviders) scans per file.
-     *
-     * Reuse is sound because the resolver derives solely from the snapshot it is handed:
-     * its mutable state is keyed by path/module name, and nothing it reads changes while
-     * that snapshot instance drives one analysis pass. The cache is keyed by snapshot
-     * IDENTITY — each analysis pass composes a fresh snapshot instance, so a new update
-     * starts a new generation.
-     *
-     * A served path that repeats marks a cycle re-analysis sweep (attachSemanticState
-     * re-runs SCC members against rewritten peer semantic files): sweeps start a fresh
-     * resolver generation so a cached import map or provider-global list never outlives
-     * the peer binding state it was derived from.
-     */
+    private val resolverCacheLock = Any()
     private var cachedResolverSnapshot: WorkspaceSnapshot? = null
-    private var cachedResolver: io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceModuleResolver? = null
+    private var cachedResolver: WorkspaceModuleResolver? = null
     private val cachedResolverPaths = mutableSetOf<VirtualPath>()
 
     internal override fun createWorkspaceResolver(snapshot: WorkspaceSnapshot) =
-        io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceModuleResolver(snapshot, deferDependencyGlobals) { candidate ->
+        WorkspaceModuleResolver(snapshot, deferDependencyGlobals) { candidate ->
             cachedChunkFor(snapshot.files, candidate)
         }
+
+    internal override fun clearTransientAnalysisResolverCache() {
+        super.clearTransientAnalysisResolverCache()
+        synchronized(resolverCacheLock) {
+            cachedResolverSnapshot = null
+            cachedResolver = null
+            cachedResolverPaths.clear()
+        }
+    }
 
     private fun workspaceResolverFor(
         snapshot: WorkspaceSnapshot,
         path: VirtualPath
-    ): io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceModuleResolver {
-        val cached = cachedResolver
-        if (cached != null && cachedResolverSnapshot === snapshot && path !in cachedResolverPaths) {
+    ): WorkspaceModuleResolver {
+        synchronized(resolverCacheLock) {
+            val cached = cachedResolver
+            if (cached != null && cachedResolverSnapshot === snapshot && path !in cachedResolverPaths) {
+                cachedResolverPaths += path
+                return cached
+            }
+            val fresh = createWorkspaceResolver(snapshot)
+            cachedResolverSnapshot = snapshot
+            cachedResolver = fresh
+            cachedResolverPaths.clear()
             cachedResolverPaths += path
-            return cached
+            return fresh
         }
-        val fresh = createWorkspaceResolver(snapshot)
-        cachedResolverSnapshot = snapshot
-        cachedResolver = fresh
-        cachedResolverPaths.clear()
-        cachedResolverPaths += path
-        return fresh
     }
+
+    private data class ExtraProvidersCacheKey(
+        val configuration: JvmWorkspaceConfiguration,
+        val wildcardPrefixes: List<String>,
+        val sourceImportTargets: Set<String>,
+        val jvmClassLoadTargets: Set<String>,
+        val files: List<ImportFileIdentity>,
+        val dexMountEpoch: Long
+    )
+
+    private val cachedExtraProviders =
+        AtomicReference<Pair<ExtraProvidersCacheKey, Map<VirtualPath, WorkspaceSnapshot.FileSnapshot>>?>(null)
 
     override fun extraProviders(input: LuaWorkspaceInput): Map<VirtualPath, WorkspaceSnapshot.FileSnapshot> {
         analysisCheckpoint()
-        val baseConfiguration = configuration.overlay(JvmWorkspaceConfiguration.fromMetadata(input.metadata))
+        if (deferWildcardPackageIndex) {
+            return emptyMap()
+        }
+        val baseConfiguration = configuration.overlay(JvmWorkspaceConfiguration.fromMetadata(input.metadata)).normalized()
         val documentFacts = input.files.mapValues { (path, source) -> documentFacts(path, source) }
+
+        val allTargets = allImportTargets(baseConfiguration, documentFacts).toCollection(linkedSetOf())
+        val trackedFiles = collectTrackedImportFiles(baseConfiguration, allTargets)
+        val cacheKey = if (trackedFiles.any { it.isDirectory }) {
+            null
+        } else {
+            val wildcardPrefixes = documentFacts.values.flatMap { facts ->
+                facts.sourceImports.mapNotNull { importFact -> wildcardImportPrefix(importFact.target) }
+            }.asReversed().distinct()
+            val sourceImportTargets = linkedSetOf<String>()
+            val jvmClassLoadTargets = linkedSetOf<String>()
+            documentFacts.values.forEach { facts ->
+                facts.sourceImports.forEach { sourceImportTargets.add(it.target) }
+                facts.jvmClassLoads.forEach { jvmClassLoadTargets.add(it.target) }
+            }
+            ExtraProvidersCacheKey(
+                configuration = baseConfiguration,
+                wildcardPrefixes = wildcardPrefixes,
+                sourceImportTargets = sourceImportTargets,
+                jvmClassLoadTargets = jvmClassLoadTargets,
+                files = trackedFiles.map { file ->
+                    ImportFileIdentity(file.absolutePath, file.exists(), file.length(), file.lastModified())
+                },
+                dexMountEpoch = DexLibraryMounter.mountEpoch.get()
+            )
+        }
+
+        if (cacheKey != null) {
+            cachedExtraProviders.get()?.let { (prevKey, prevProviders) ->
+                if (prevKey == cacheKey) {
+                    return prevProviders
+                }
+            }
+        }
+
         val resolvedConfiguration = configurationWithWildcardImportPrefixes(
             baseConfiguration,
             documentFacts
         )
-        if (deferWildcardPackageIndex) {
-            // The live query context owns path-scoped imported symbols, including
-            // direct JVM/DEX shells. Keep the cold graph free of reflective class
-            // and package providers; the authoritative background engine mounts
-            // that complete catalog later.
-            return emptyMap()
-        }
-        // Explicit / bindClass / simple import targets only. Wildcard package modules list
-        // under packageProvidersFor (packages/ paths only); shallow class providers for
-        // package members come from packageMemberClassProvidersFor (classes/ paths) so
-        // package-list keys never mix __jvm__/classes prefixes. Free UpperCamel identifiers
-        // still activate path-scoped import aliases in workspaceContext (Android-Lua bare
-        // Locale/TextView). They must NOT auto-mount reflective class providers into
-        // extraProviders: short require("Arrays") without CLASSES_METADATA / explicit
-        // import/bindClass must stay unresolved (TASK-628).
         val sourceDiscoveredClasses = collectSourceDiscoveredClasses(
             documentFacts,
             resolvedConfiguration
@@ -142,12 +201,8 @@ open class JvmWorkspaceEngine(
             .toCollection(linkedSetOf())
         val packageProviders = classModuleProvider.packageProvidersFor(packageTargets, resolvedConfiguration)
         val packageMemberClassProviders = classModuleProvider.packageMemberClassProvidersFor(packageTargets, resolvedConfiguration)
-        // Bare `import "libs/classes.dex"` library mounts (library module + per-class
-        // providers) fed from configured imports, document source imports and AST targets
-        // (allImportTargets). The provider re-filters to bare existing dex/apk paths;
-        // nothing mounts by directory scan alone.
         val dexLibraryProviders = classModuleProvider.dexLibraryProvidersFor(
-            allImportTargets(baseConfiguration, documentFacts).toCollection(linkedSetOf()),
+            allTargets,
             resolvedConfiguration,
             deferMembers = deferDependencyGlobals
         )
@@ -155,11 +210,25 @@ open class JvmWorkspaceEngine(
         else resolvedConfiguration.copy(
             classes = (resolvedConfiguration.classes + sourceDiscoveredClasses).toCollection(linkedSetOf())
         )
-        // Package modules + shallow class providers + dex library mounts first; explicit/
-        // full providers win on path collision so bindClass / configured classes keep deep
-        // reflection surfaces.
-        return packageProviders + packageMemberClassProviders + dexLibraryProviders +
-            classModuleProvider.providersFor(providerConfiguration, deferMembers = deferDependencyGlobals)
+        val explicitProviders = classModuleProvider.providersFor(providerConfiguration, deferMembers = deferDependencyGlobals)
+        val totalSize = packageProviders.size + packageMemberClassProviders.size + dexLibraryProviders.size + explicitProviders.size
+        val built = if (totalSize == 0) {
+            emptyMap()
+        } else {
+            LinkedHashMap<VirtualPath, WorkspaceSnapshot.FileSnapshot>(totalSize * 2).apply {
+                putAll(packageProviders)
+                putAll(packageMemberClassProviders)
+                putAll(dexLibraryProviders)
+                putAll(explicitProviders)
+            }
+        }
+
+        if (cacheKey != null) {
+            // Re-stamp epoch in case mounting a dex library during build incremented mountEpoch.
+            val finalKey = cacheKey.copy(dexMountEpoch = DexLibraryMounter.mountEpoch.get())
+            cachedExtraProviders.set(finalKey to built)
+        }
+        return built
     }
 
     internal override fun workspaceContext(
@@ -168,14 +237,14 @@ open class JvmWorkspaceEngine(
         snapshot: WorkspaceSnapshot
     ): SemanticWorkspaceContext {
         val baseConfiguration = configuration.overlay(JvmWorkspaceConfiguration.fromMetadata(input.metadata))
-        // Path-scoped only: never re-parse the full multi-file workspace for each document.
-        // Snapshot documentFacts from analyzeFile are authoritative; fall back to a single-path collect.
         val currentSource = input.files[path]
             ?: snapshot.files[path]?.semanticFile?.source
         val currentFacts = snapshot.files[path]?.documentFacts
             ?: currentSource?.let { documentFacts(path, it) }
         val configuredImports = if (deferWildcardPackageIndex) emptyMap()
-        else analysisStage("configured-imports", path) { activateImports(baseConfiguration.normalized().androluaImports, emptySet(), baseConfiguration) }
+        else analysisStage("configured-imports", path) {
+            activateImports(baseConfiguration.normalized().androluaImports, emptySet(), baseConfiguration)
+        }
         val resolvedConfiguration = configurationWithWildcardImportPrefixes(
             baseConfiguration, currentFacts?.let { mapOf(path to it) }.orEmpty()
         )
@@ -184,36 +253,27 @@ open class JvmWorkspaceEngine(
             target.endsWith(".dex") || target.endsWith(".apk") || target.contains(':')
         }
         val sourceImports = if (deferWildcardPackageIndex && !mustMountDex) emptyMap()
-        else analysisStage("source-imports", path) { activateImports(currentFacts?.sourceImports.orEmpty().map { it.target },
-            currentFacts?.classLikeNames.orEmpty(), resolvedConfiguration) }
+        else analysisStage("source-imports", path) {
+            activateImports(
+                currentFacts?.sourceImports.orEmpty().map { it.target },
+                currentFacts?.classLikeNames.orEmpty(),
+                resolvedConfiguration
+            )
+        }
         val activeImports = LinkedHashMap(configuredImports).apply { putAll(sourceImports) }
         val workspaceResolver = analysisStage("resolver", path) {
-            workspaceResolverFor(snapshot, path)
+            activeReusableAnalysisResolver() ?: workspaceResolverFor(snapshot, path)
         }
-        // Compose on the common-engine base context so currentPath / overlayGlobals /
-        // layoutPropertyExtensions derive from one place; only the JVM-specific layers
-        // (per-update resolver, configured+source imports, dynamic target resolution,
-        // unresolved LuaJava diagnostics) are stacked on top via copy.
-        val baseContext = analysisStage("base-context", path) {
-            super.workspaceContext(input, path, snapshot)
-        }
-        // Shared dynamic-target resolution for both the context map and the resolver-free
-        // fallback (identical policy: always hydrate full members).
         val resolveTarget: (String) -> WorkspaceImportedSymbol? = { target ->
             memoizedSymbolForTarget(target, resolvedConfiguration, deferMembers = false)
         }
-        return baseContext.copy(
-            analysisCheckpoint = analysisCheckpoint,
+        return SemanticWorkspaceContext(
+            currentPath = path,
             workspaceResolver = workspaceResolver,
-            // Only base configured imports go in the context map; document source imports are
-            // re-applied by SemanticWorkspaceContext.withWorkspaceImportEffects() for this path.
-            // Keep activeImports here so current-file analysis already sees both layers.
+            overlayGlobals = snapshot.builtinOverlay.globals,
+            layoutPropertyExtensions = layoutPropertyExtensionsFor(snapshot.metadata),
+            analysisCheckpoint = analysisCheckpoint,
             importedSymbols = activeImports,
-            // Resolver-free fallbacks: when a consumer nulls the composed resolve* lambdas
-            // (the live-diagnostics checker rebuilds its context against a deferred
-            // resolver), withWorkspaceImportEffects() recomposes from these instead of
-            // losing engine-level JVM resolution — otherwise deferred-shell module types
-            // (dynamic dex imports) can never hydrate their member surfaces.
             baseResolveImportedSymbol = { name ->
                 lazyImportedSymbol(name, currentFacts, baseConfiguration, resolvedConfiguration)
             },
@@ -223,8 +283,6 @@ open class JvmWorkspaceEngine(
                     name, currentFacts, baseConfiguration, resolvedConfiguration
                 )
             },
-            // Dynamic import()/import "..." targets must resolve even when not yet on the
-            // sourceImports activation set for this path (engine-level JVM resolution).
             resolveImportTarget = resolveTarget,
             unresolvedLuaJavaTargets = collectUnresolvedLuaJavaTargets(
                 currentFacts,
@@ -241,6 +299,7 @@ open class JvmWorkspaceEngine(
         baseConfiguration: JvmWorkspaceConfiguration,
         resolvedConfiguration: JvmWorkspaceConfiguration
     ): WorkspaceImportedSymbol? {
+        val isClassLike = alias.firstOrNull()?.isUpperCase() == true
         val targets = facts?.sourceImports.orEmpty().map { it.target } +
             baseConfiguration.normalized().androluaImports
         return targets.firstNotNullOfOrNull { target ->
@@ -249,9 +308,9 @@ open class JvmWorkspaceEngine(
             if (simple == alias || normalized == alias) {
                 memoizedSymbolForTarget(target, resolvedConfiguration, deferMembers = false)
                     ?.copy(alias = alias)
-            } else if (normalized.endsWith(".*")) {
+            } else if (isClassLike && normalized.endsWith(".*")) {
                 val packageName = normalized.removeSuffix(".*").substringAfter(':')
-                memoizedSymbolForTarget(
+                memoizedClassSymbolForTarget(
                     "$packageName.$alias", resolvedConfiguration,
                     deferMembers = deferDependencyGlobals
                 )?.copy(alias = alias)
@@ -262,7 +321,7 @@ open class JvmWorkspaceEngine(
     private fun collectUnresolvedLuaJavaTargets(
         facts: DocumentFacts?,
         configuration: JvmWorkspaceConfiguration,
-        workspaceResolver: io.github.dingyi222666.luaparser.semantic.workspace.WorkspaceModuleResolver
+        workspaceResolver: WorkspaceModuleResolver
     ): List<UnresolvedLuaJavaTarget> {
         if (facts == null) {
             return emptyList()
@@ -277,10 +336,6 @@ open class JvmWorkspaceEngine(
                             workspaceResolver.importTargetSymbol(fact.target) == null)
                 }
                 .map { fact -> UnresolvedLuaJavaTarget(fact.target, luaJavaHelperName(fact.kind), fact.range) } +
-                // Dead wildcard/package imports: `pkg.*` whose package enumeration came back
-                // empty emit nothing through jvmClassLoads (wildcards are stripped there and
-                // IMPORT_CALL stays off diagnosticLuaJavaClassLoadKinds); a null resolver
-                // symbol proves the package enumerated zero classes.
                 facts.sourceImports
                     .asSequence()
                     .filter { importFact ->
@@ -291,8 +346,6 @@ open class JvmWorkspaceEngine(
                         UnresolvedLuaJavaTarget(importFact.target, "import", importFact.range, fromWildcardImport = true)
                     }
             )
-            // Data-class identity dedupe: the streams above can never collide on
-            // (target, helperName, range), so distinct() ≡ the former field-by-field distinctBy.
             .distinct()
             .toList()
     }
@@ -304,67 +357,36 @@ open class JvmWorkspaceEngine(
         val classNames: Set<String>,
         val files: List<ImportFileIdentity>
     )
-    private val importActivations = java.util.LinkedHashMap<ImportActivationKey, Map<String, WorkspaceImportedSymbol>>(16, 0.75f, true)
+
+    private val importActivations =
+        ConcurrentBoundedCache<ImportActivationKey, Map<String, WorkspaceImportedSymbol>>(32)
     internal var onImportActivation: (() -> Unit)? = null
 
-    /**
-     * Per-target symbol memoization shared by the live engine, the authoritative
-     * engine and the live-diagnostics worker (via the `baseResolve*` fallbacks the
-     * snapshot captures). The live check path resolves each queried alias/target
-     * through these fallbacks with NO cache in front, so every content version
-     * re-ran candidate generation + dex/Class.forName miss scans (~100-150ms per
-     * miss on the emulator; a 5KB framework-importing document paid seconds per
-     * check). Key excludes the per-keystroke-volatile class-like name set — the
-     * provider's own caches are keyed by class/loader identity and stay warm.
-     * `deferMembers` and the dex [DexLibraryMounter.mountEpoch] are in the key so
-     * a library mounted AFTER a cached negative re-resolves.
-     */
     private data class TargetMemoKey(
         val target: String,
         val deferMembers: Boolean,
         val configuration: JvmWorkspaceConfiguration,
-        val dexMountEpoch: Long
+        val dexMountEpoch: Long,
+        val classOnly: Boolean = false
     )
 
-    // ConcurrentHashMap forbids null values: negatives (target not resolvable yet)
-    // are stored as Optional.empty() — they are the entries that matter, since a
-    // pre-mount miss re-scanning per check was the recurring device cost.
     private val targetMemos =
-        java.util.concurrent.ConcurrentHashMap<TargetMemoKey, java.util.Optional<WorkspaceImportedSymbol>>()
-    private var targetMemoSweepCounter = 0
+        ConcurrentBoundedCache<TargetMemoKey, Optional<WorkspaceImportedSymbol>>(512)
 
     /**
-     * Pre-assembles the Java surfaces a workspace's own sources reference, OFF the
-     * interactive path. The first live-diagnostics check of a framework-importing
-     * document otherwise assembles dozens of dex class surfaces inside the client's
-     * request budget (device-measured: one 5KB document's first check ran past 10s
-     * in toModuleType/descriptor chains). Called once at service initialize with the
-     * indexed workspace sources; results land in the provider's process-lifetime
-     * caches, so the later check hits them.
+     * Pre-assembles the Java surfaces a workspace's own sources reference, off the interactive path.
      */
     internal fun warmJavaSurfaces(sources: Collection<String>, metadata: Map<String, String>) {
         if (sources.isEmpty()) return
         val configuration = JvmWorkspaceConfiguration.fromMetadata(metadata).normalized()
         val targets = linkedSetOf<String>()
         val classLikes = linkedSetOf<String>()
-        val importRegex = Regex("""import\s*['"]([^'"\n]+)['"]""")
-        val bindClassRegex = Regex("""bindClass\(\s*['"]([A-Za-z_][\w.$]*)['"]""")
         sources.forEach { source ->
-            importRegex.findAll(source).forEach { targets.add(it.groupValues[1].trim()) }
-            bindClassRegex.findAll(source).forEach { classLikes.add(it.groupValues[1]) }
+            IMPORT_WARM_REGEX.findAll(source).forEach { targets.add(it.groupValues[1].trim()) }
+            BIND_CLASS_WARM_REGEX.findAll(source).forEach { classLikes.add(it.groupValues[1]) }
         }
         targets.forEach { target ->
             runCatching { classModuleProvider.importedSymbolForTarget(target, configuration) }
-            // Wildcard packages resolve to a per-class catalog on demand; the CHECK
-            // then hydrates each referenced class's full surface. Pre-assemble the
-            // catalog's classes now so the first interactive check hits the cache.
-            if (target.endsWith(".*")) {
-                runCatching {
-                    classModuleProvider.importedClassNames(target, configuration).forEach { name ->
-                        runCatching { classModuleProvider.importedSymbolForTarget(name, configuration) }
-                    }
-                }
-            }
         }
         classLikes.forEach { name ->
             if (!name.contains('.')) {
@@ -375,14 +397,6 @@ open class JvmWorkspaceEngine(
         }
     }
 
-    /**
-     * Pre-resolves EXPLICIT import targets (e.g. a runtime dex import that just appeared
-     * in an open buffer) through the full provider chain on the caller's thread. The
-     * didChange handler calls this so the activation overlaps the still-running
-     * analysis of the previous content: the first activation of a dex import measured
-     * 5.9-13.4s on the emulator (mount + provider snapshot + fingerprint), and it
-     * previously landed inside the very analysis the client is waiting on.
-     */
     internal fun warmImportTargets(targets: Collection<String>, metadata: Map<String, String>) {
         if (targets.isEmpty()) return
         val configuration = JvmWorkspaceConfiguration.fromMetadata(metadata).normalized()
@@ -397,17 +411,50 @@ open class JvmWorkspaceEngine(
         deferMembers: Boolean
     ): WorkspaceImportedSymbol? {
         val key = TargetMemoKey(
-            target, deferMembers, configuration,
-            io.github.dingyi222666.luaparser.interop.jvm.DexLibraryMounter.mountEpoch.get()
+            target = target,
+            deferMembers = deferMembers,
+            configuration = configuration,
+            dexMountEpoch = DexLibraryMounter.mountEpoch.get()
         )
         targetMemos[key]?.let { return it.orElse(null) }
         val resolved = classModuleProvider.importedSymbolForTarget(target, configuration, deferMembers)
-        targetMemos[key] = java.util.Optional.ofNullable(resolved)
-        // Bounded: identifiers from one large corpus sweep must not pin the map.
-        if (targetMemos.size > 512 && ++targetMemoSweepCounter % 64 == 0) {
-            targetMemos.clear()
-        }
+        targetMemos[key] = Optional.ofNullable(resolved)
         return resolved
+    }
+
+    private fun memoizedClassSymbolForTarget(
+        target: String,
+        configuration: JvmWorkspaceConfiguration,
+        deferMembers: Boolean
+    ): WorkspaceImportedSymbol? {
+        val key = TargetMemoKey(
+            target = target,
+            deferMembers = deferMembers,
+            configuration = configuration,
+            dexMountEpoch = DexLibraryMounter.mountEpoch.get(),
+            classOnly = true
+        )
+        targetMemos[key]?.let { return it.orElse(null) }
+        val resolved = classModuleProvider.importedSymbol(target, configuration, deferMembers)
+        targetMemos[key] = Optional.ofNullable(resolved)
+        return resolved
+    }
+
+    private fun collectTrackedImportFiles(
+        normalized: JvmWorkspaceConfiguration,
+        targets: Collection<String>
+    ): List<File> {
+        val entries = normalized.reflectionClasspathEntriesFast()
+        val seen = LinkedHashSet<String>(entries.size + 4)
+        for (entry in entries) seen.add(entry)
+        normalized.androidDex?.let(seen::add)
+        for (target in targets) {
+            val text = target.removePrefix("import ").trim()
+            if (':' in text || text.endsWith(".dex") || text.endsWith(".apk")) {
+                seen.add(text.substringBefore(':'))
+            }
+        }
+        return seen.map(::File)
     }
 
     private fun activateImports(
@@ -415,81 +462,57 @@ open class JvmWorkspaceEngine(
         classNames: Set<String>,
         configuration: JvmWorkspaceConfiguration
     ): Map<String, WorkspaceImportedSymbol> {
+        if (targets.isEmpty() && classNames.isEmpty()) {
+            return emptyMap()
+        }
         val normalized = configuration.normalized()
-        // Exploded class directories can change without updating the root timestamp.
-        // Their providers remain uncached here rather than silently reusing stale activations.
-        // The `substringBefore(':')` covers both prefixed targets (`/a.jar:pkg.Foo` → `/a.jar`)
-        // and bare dex/apk paths (no separator → whole text).
-        val files = (normalized.reflectionClasspathEntries() + listOfNotNull(normalized.androidDex) +
-            targets.mapNotNull { target ->
-                val text = target.removePrefix("import ").trim()
-                text.takeIf { ':' in it || it.endsWith(".dex") || it.endsWith(".apk") }?.substringBefore(':')
-            }).distinct().map { java.io.File(it) }
-        val key = if (files.any { it.isDirectory }) null else ImportActivationKey(normalized,
-            targets.toList(), classNames.toSet(), files.map { file ->
+        val files = collectTrackedImportFiles(normalized, targets)
+        val key = if (files.any { it.isDirectory }) null else ImportActivationKey(
+            configuration = normalized,
+            targets = targets.toList(),
+            classNames = classNames.toSet(),
+            files = files.map { file ->
                 ImportFileIdentity(file.absolutePath, file.exists(), file.length(), file.lastModified())
-            })
-        key?.let { importActivations[it]?.let { return it } }
+            }
+        )
+        key?.let { importActivations[it]?.let { cached -> return cached } }
         analysisCheckpoint()
         onImportActivation?.invoke()
         val imported = linkedMapOf<String, WorkspaceImportedSymbol>()
         targets.forEach { target ->
             if (deferWildcardPackageIndex && isWildcardOrPackageTarget(target)) return@forEach
-            val targetStart = System.currentTimeMillis()
             val symbol = memoizedSymbolForTarget(target, normalized, deferDependencyGlobals)
-            val targetMs = System.currentTimeMillis() - targetStart
-            if (targetMs > 300) {
-                System.err.println("IMPORT-PERF: '$target' symbol=${symbol != null} took ${targetMs}ms")
-            }
             symbol?.let { imported[it.alias] = it }
             if (!isWildcardOrPackageTarget(target) && symbol == null) {
-                val namesStart = System.currentTimeMillis()
                 val names = classModuleProvider.importedClassNames(target, normalized)
-                val namesMs = System.currentTimeMillis() - namesStart
-                if (namesMs > 300) {
-                    System.err.println("IMPORT-PERF: '$target' importedClassNames=${names.size} took ${namesMs}ms")
-                }
                 names.mapNotNull { importedName ->
                     analysisCheckpoint()
                     classModuleProvider.importedSymbol(importedName, normalized, deferMembers = deferDependencyGlobals)
-                }
-                    .forEach { imported[it.alias] = it }
+                }.forEach { imported[it.alias] = it }
             }
         }
         classNames.filter(::isClassLikeSimpleName).forEach { name ->
-            // One implicit lookup is a multi-second framework-dex candidate scan on
-            // the emulator (IMPORT-PERF samples 0.3-4.2s each); without a checkpoint
-            // here a superseded analysis ground through the whole class-name set
-            // before the newer content's analysis could start.
             analysisCheckpoint()
             if (name !in imported) {
-                val implicitStart = System.currentTimeMillis()
                 val symbol = classModuleProvider.implicitClassSymbol(name, normalized)
-                val implicitMs = System.currentTimeMillis() - implicitStart
-                if (implicitMs > 300) {
-                    System.err.println("IMPORT-PERF: implicit '$name' symbol=${symbol != null} took ${implicitMs}ms")
-                }
                 symbol?.let { imported[it.alias] = it }
             }
         }
-        return imported.toMap().also { result ->
-            if (key != null) {
-                importActivations[key] = result
-                if (importActivations.size > 32) importActivations.remove(importActivations.keys.first())
-            }
+        val result = imported.toMap()
+        if (key != null) {
+            importActivations[key] = result
         }
+        return result
     }
 
     private fun collectSourceDiscoveredClasses(
         documentFacts: Map<VirtualPath, DocumentFacts>,
         configuration: JvmWorkspaceConfiguration
     ): Set<String> {
+        val seenTargets = HashSet<String>()
         return buildSet {
             fun addExplicitClassTarget(target: String) {
-                // Never expand wildcards/package aliases into full package class lists here.
-                // packageProvidersFor + packageMemberClassProvidersFor mount package modules
-                // and shallow class providers instead.
-                if (isWildcardOrPackageTarget(target)) {
+                if (isWildcardOrPackageTarget(target) || !seenTargets.add(target)) {
                     return
                 }
                 classModuleProvider.importedClassName(target, configuration)?.let(::add)
@@ -498,8 +521,6 @@ open class JvmWorkspaceEngine(
                 facts.sourceImports.forEach { importFact ->
                     addExplicitClassTarget(importFact.target)
                 }
-                // Every collected JVM class-load kind feeds explicit class targets
-                // (createArray("pkg.Foo", ...) mounts the element class provider too).
                 facts.jvmClassLoads.forEach { fact ->
                     addExplicitClassTarget(fact.target)
                 }
@@ -513,20 +534,13 @@ open class JvmWorkspaceEngine(
             name.all { ch -> ch.isLetterOrDigit() || ch == '_' }
     }
 
-    /** Import text with the optional `path:` prefix stripped (`import "/a.jar:pkg.Foo"` → `pkg.Foo`). */
     private fun importTargetText(importText: String): String =
         importText.removePrefix("import ").trim().let { it.substringAfter(':', it).trim() }
 
     private fun isWildcardOrPackageTarget(importText: String): Boolean {
-        // Same membership as [packageNameAliasPrefix] (dotted lowercase segments, >=2 segments,
-        // not a loadable-class shape) plus the explicit `pkg.*` wildcard form.
         return importTargetText(importText).endsWith(".*") || packageNameAliasPrefix(importText) != null
     }
 
-    /**
-     * Every import target visible to this update: workspace-configured AndroLua imports
-     * first, then each document's collected source imports (callers dedupe/order).
-     */
     private fun allImportTargets(
         configuration: JvmWorkspaceConfiguration,
         documentFacts: Map<VirtualPath, DocumentFacts>
@@ -535,12 +549,6 @@ open class JvmWorkspaceEngine(
             facts.sourceImports.asSequence().map { importFact -> importFact.target }
         }
 
-    /**
-     * Mount package module providers for:
-     * - wildcard proxies: import "android.widget.*" / import("android.widget.*")
-     * - package-name aliases: import("android.widget") / import("java.util")
-     * Package modules power widget./util. member completions and hover moduleName.
-     */
     private fun collectWildcardImportTargets(
         configuration: JvmWorkspaceConfiguration,
         documentFacts: Map<VirtualPath, DocumentFacts>
@@ -555,19 +563,6 @@ open class JvmWorkspaceEngine(
         documentFacts: Map<VirtualPath, DocumentFacts>
     ): JvmWorkspaceConfiguration {
         val normalized = configuration.normalized()
-        // Import precedence (wave K): AndroLua installs imports into _G sequentially, so the
-        // LAST document import wins short-name collisions (import "android.widget.*" followed
-        // by import "android.support.v7.widget.*" must resolve Toolbar to the support class).
-        // The document's own wildcard prefixes therefore go FIRST in reverse document order,
-        // then the workspace-configured (`androlua.imports` / jvm.importPrefixes) wildcard
-        // prefixes, then DEFAULT_IMPORT_PREFIXES — all as fallbacks for identifiers the
-        // document never imported (bare Button under a support-only import still lands on
-        // android.widget.Button). Previously every wildcard suffix was appended after the
-        // defaults, so neither a document import nor a configured one could override a
-        // default-prefix short name. Per-document resolution (workspaceContext) sees exactly
-        // one file's facts, so reverse document order is exact there; the workspace-wide
-        // extraProviders pass flattens every file's facts in input order before reversing,
-        // which keeps each file's internal order intact.
         val documentWildcardPrefixes = documentFacts.values.flatMap { facts ->
             facts.sourceImports.mapNotNull { importFact -> wildcardImportPrefix(importFact.target) }
         }
@@ -585,19 +580,11 @@ open class JvmWorkspaceEngine(
     }
 
     private fun wildcardImportPrefix(importText: String): String? {
-        // The `.*` gate stays on the FULL text so a prefixed class target
-        // (`/path/to.jar:com.foo.Bar`) never yields a package prefix; the post-`:` text
-        // keeps the original non-trimming split (verbatim legacy behavior).
         val normalized = importText.removePrefix("import ").trim()
         if (!normalized.endsWith(".*")) return null
         return normalized.substringAfter(':', normalized).removeSuffix(".*").takeIf(String::isNotBlank)
     }
 
-    /**
-     * Normalize package-list targets to wildcard form (`pkg.*`).
-     * [JvmClassModuleProvider.packageProvidersFor] is wildcard-only so package-name aliases
-     * such as `android.widget` are rewritten to `android.widget.*` before mount.
-     */
     private fun normalizePackageProviderTarget(importText: String): String? =
         (wildcardImportPrefix(importText) ?: packageNameAliasPrefix(importText))?.let { "$it.*" }
 
@@ -609,7 +596,38 @@ open class JvmWorkspaceEngine(
         DocumentFacts.JvmClassLoadKind.IMPORT_CALL, DocumentFacts.JvmClassLoadKind.CREATE_ARRAY_CALL -> kind.name
     }
 
+    private fun packageNameAliasPrefix(importText: String): String? {
+        val target = importTargetText(importText)
+        if (target.isBlank() || target.endsWith(".*") || '.' !in target) return null
+        return target.takeIf { t ->
+            t.split('.').all { segment ->
+                segment.isNotEmpty() && segment.first().isLowerCase() &&
+                    segment.all { ch -> ch.isLetterOrDigit() || ch == '_' }
+            }
+        }
+    }
+
     private companion object {
+        private val IMPORT_WARM_REGEX = Regex("""import\s*['"]([^'"\n]+)['"]""")
+        private val BIND_CLASS_WARM_REGEX = Regex("""bindClass\(\s*['"]([A-Za-z_][\w.$]*)['"]""")
+
+        private val sharedFrontendExecutor: ThreadPoolExecutor by lazy {
+            val poolSize = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+            ThreadPoolExecutor(
+                poolSize,
+                poolSize,
+                60L,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue()
+            ) { task ->
+                Thread(task, "lua-workspace-frontend").apply {
+                    isDaemon = true
+                }
+            }.apply {
+                allowCoreThreadTimeOut(true)
+            }
+        }
+
         val diagnosticLuaJavaClassLoadKinds: Set<DocumentFacts.JvmClassLoadKind> = setOf(
             DocumentFacts.JvmClassLoadKind.BIND_CLASS_CALL,
             DocumentFacts.JvmClassLoadKind.NEW_INSTANCE_CALL,
@@ -617,24 +635,8 @@ open class JvmWorkspaceEngine(
             DocumentFacts.JvmClassLoadKind.LOAD_LIB_CALL
         )
 
-        // UpperCamel free identifiers that must not mount as JVM class roots.
-        // Filters host/Lua-ish false positives; real classes (Locale/TextView/File) stay eligible.
         private val NON_CLASS_FREE_IDENTIFIERS: Set<String> = setOf(
             "And", "Or", "Not", "True", "False", "Nil", "Self", "This", "Super", "Global"
         )
-    }
-
-    private fun packageNameAliasPrefix(importText: String): String? {
-        val target = importTargetText(importText)
-        if (target.isBlank() || target.endsWith(".*") || '.' !in target) return null
-        // Package segments are lowercase-leading (android / widget / util); class simple names
-        // are UpperCamelCase and must not mount as package modules. ('.' in target) already
-        // guarantees >= 2 split segments.
-        return target.takeIf { t ->
-            t.split('.').all { segment ->
-                segment.isNotEmpty() && segment.first().isLowerCase() &&
-                    segment.all { ch -> ch.isLetterOrDigit() || ch == '_' }
-            }
-        }
     }
 }

@@ -64,8 +64,9 @@ val generateBuiltinOverlayMirror = tasks.register("generateBuiltinOverlayMirror"
 
     doLast {
         val root = resourcesDir.asFile
+        val allowedExtensions = setOf("lua", "index", "b64")
         val entries = root.walkTopDown()
-            .filter { it.isFile && it.name != ".DS_Store" }
+            .filter { it.isFile && it.name != ".DS_Store" && it.extension.lowercase() in allowedExtensions }
             .map { file ->
                 val key = "/" + file.relativeTo(root).invariantSeparatorsPath
                 key to file.readText()
@@ -129,6 +130,13 @@ kotlin {
     mingwX64()
 
     js {
+        nodejs {
+            testTask {
+                useMocha {
+                    timeout = "30s"
+                }
+            }
+        }
         browser {
             testTask {
                 useKarma {
@@ -199,7 +207,12 @@ kotlin {
         }
     }
 
-    jvmToolchain(11)
+    jvmToolchain(17)
+}
+
+rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnPlugin> {
+    rootProject.the<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension>().yarnLockMismatchReport =
+        org.jetbrains.kotlin.gradle.targets.js.yarn.YarnLockMismatchReport.WARNING
 }
 
 tasks.named("linkDebugTestMingwX64") {
@@ -234,6 +247,41 @@ tasks.register<JavaExec>("runLuaLanguageServer") {
     classpath = files(tasks.named("jvmJar"), configurations.getByName("jvmRuntimeClasspath"))
     mainClass.set("io.github.dingyi222666.luaparser.lsp.LuaLanguageServerLauncherKt")
     standardInput = System.`in`
+}
+
+tasks.register<JavaExec>("regenerateBuiltinOverlayCatalog") {
+    group = "build"
+    description = "Regenerates the precompiled builtin overlay catalog (.b64) under src/commonMain/resources"
+    classpath = files(tasks.named("jvmJar"), configurations.getByName("jvmRuntimeClasspath"))
+    mainClass.set("io.github.dingyi222666.luaparser.semantic.workspace.std.BuiltinOverlayCatalogGenerator")
+    workingDir = layout.projectDirectory.asFile
+}
+
+tasks.register<Jar>("lspFatJar") {
+    group = "distribution"
+    description = "Builds a runnable fat jar for the Lua language server (build/libs/luaparser-lsp-all.jar)"
+    dependsOn(tasks.named("jvmJar"))
+    archiveFileName.set("luaparser-lsp-all.jar")
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes("Main-Class" to "io.github.dingyi222666.luaparser.lsp.LuaLanguageServerLauncherKt")
+    }
+    from(tasks.named("jvmJar").map { zipTree(it.outputs.files.singleFile) })
+    from(provider {
+        configurations.getByName("jvmRuntimeClasspath")
+            .filter { it.extension.equals("jar", ignoreCase = true) }
+            .map { zipTree(it) }
+    })
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "module-info.class")
+}
+
+tasks.register<Copy>("stageLspServer") {
+    group = "distribution"
+    description = "Stages jvmJar and runtime dependency jars under build/lsp/lib/"
+    dependsOn(tasks.named("jvmJar"))
+    from(tasks.named("jvmJar"))
+    from(configurations.named("jvmRuntimeClasspath"))
+    into(layout.buildDirectory.dir("lsp/lib"))
 }
 
 // A remote-build entry point for hosts that cannot run Gradle locally (the E2E

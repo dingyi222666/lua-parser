@@ -125,6 +125,7 @@
    * @type {{ tokenTypes: string[], tokenModifiers: string[] } | null}
    */
   let semanticLegend = null;
+  let codeActionSupported = false;
   /** @type {{ dispose: Function } | null} */
   let semanticTokensDisposable = null;
   const pendingTokenRequests = new WeakMap();
@@ -462,13 +463,20 @@
           start: { line: 0, character: 0 },
           end: { line: 0, character: 1 },
         };
+        const startLine = range.start.line + 1;
+        const startCol = range.start.character + 1;
+        const endLine = range.end.line + 1;
+        const endCol =
+          endLine === startLine
+            ? Math.max(range.end.character + 1, startCol + 1)
+            : Math.max(range.end.character + 1, 1);
         return {
           severity: severity,
           message: d.message || "",
-          startLineNumber: range.start.line + 1,
-          startColumn: range.start.character + 1,
-          endLineNumber: range.end.line + 1,
-          endColumn: Math.max(range.end.character + 1, range.start.character + 2),
+          startLineNumber: startLine,
+          startColumn: startCol,
+          endLineNumber: endLine,
+          endColumn: endCol,
           source: d.source || "lua-parser",
           code: d.code != null ? String(d.code) : undefined,
           // LSP DiagnosticTag 1 = Unnecessary (gray out unused code), 2 = Deprecated
@@ -1051,6 +1059,13 @@ async function loadFileList() {
             dynamicRegistration: false,
             lineFoldingOnly: true,
           },
+          codeAction: {
+            dynamicRegistration: false,
+            codeActionLiteralSupport: {
+              codeActionKind: { valueSet: ["quickfix"] },
+            },
+            isPreferredSupport: true,
+          },
           semanticTokens: {
             dynamicRegistration: false,
             formats: ["relative"],
@@ -1093,8 +1108,9 @@ async function loadFileList() {
    * the InitializeResult before any semantic tokens request goes out.
    */
   function captureServerCapabilities(result) {
-    const provider =
-      result && result.capabilities && result.capabilities.semanticTokensProvider;
+    const caps = result && result.capabilities;
+    codeActionSupported = !!(caps && caps.codeActionProvider);
+    const provider = caps && caps.semanticTokensProvider;
     const legend = provider && provider.legend;
     if (legend && Array.isArray(legend.tokenTypes) && legend.tokenTypes.length) {
       semanticLegend = {
@@ -1604,6 +1620,76 @@ async function loadFileList() {
           } catch (e) {
             logErr("foldingRange: " + (e.message || e));
             return null;
+          }
+        },
+      })
+    );
+
+    providerDisposables.push(
+      monacoApi.languages.registerCodeActionProvider(selector, {
+        provideCodeActions: async function (model, range, context) {
+          if (!lspReady || !codeActionSupported) {
+            return { actions: [], dispose: function () {} };
+          }
+          try {
+            const uri = model.uri.toString();
+            const lspRange = {
+              start: { line: range.startLineNumber - 1, character: range.startColumn - 1 },
+              end: { line: range.endLineNumber - 1, character: range.endColumn - 1 },
+            };
+            const allDiags = diagnosticsByUri.get(uri) || [];
+            const overlappingDiags = allDiags.filter(function (d) {
+              if (!d || !d.range || !d.range.start || !d.range.end) return false;
+              const endsBefore =
+                d.range.end.line < lspRange.start.line ||
+                (d.range.end.line === lspRange.start.line &&
+                  d.range.end.character < lspRange.start.character);
+              const startsAfter =
+                d.range.start.line > lspRange.end.line ||
+                (d.range.start.line === lspRange.end.line &&
+                  d.range.start.character > lspRange.end.character);
+              return !endsBefore && !startsAfter;
+            });
+            const only = context && context.only ? [context.only] : ["quickfix"];
+            const result = await request("textDocument/codeAction", {
+              textDocument: { uri: uri },
+              range: lspRange,
+              context: { diagnostics: overlappingDiags, only: only },
+            });
+            if (!Array.isArray(result)) {
+              return { actions: [], dispose: function () {} };
+            }
+            const actions = result
+              .map(function (action) {
+                if (!action || typeof action.title !== "string") return null;
+                const monacoEdits = [];
+                if (action.edit && action.edit.changes && typeof action.edit.changes === "object") {
+                  Object.keys(action.edit.changes).forEach(function (editUri) {
+                    const textEdits = action.edit.changes[editUri];
+                    if (!Array.isArray(textEdits)) return;
+                    const resource = monacoApi.Uri.parse(editUri);
+                    textEdits.forEach(function (te) {
+                      const mRange = rangeFromLsp(te && te.range);
+                      if (!mRange) return;
+                      monacoEdits.push({
+                        resource: resource,
+                        textEdit: { range: mRange, text: String(te.newText || "") },
+                      });
+                    });
+                  });
+                }
+                return {
+                  title: action.title,
+                  kind: action.kind || "quickfix",
+                  isPreferred: !!action.isPreferred,
+                  edit: monacoEdits.length ? { edits: monacoEdits } : undefined,
+                };
+              })
+              .filter(Boolean);
+            return { actions: actions, dispose: function () {} };
+          } catch (e) {
+            logErr("codeAction: " + (e.message || e));
+            return { actions: [], dispose: function () {} };
           }
         },
       })
